@@ -12,7 +12,7 @@ name: Build GKI 6.6 kernel + modules
 #
 # This workflow therefore uses the DDK clang (same r510928 build) and the
 # official gki_defconfig, keeps the "-android15-8" release tag that ksud
-# parses to select the LKM, and compares the built Module.symvers CRCs
+# parses to select the LKM, and compares the built vmlinux.symvers CRCs
 # with the official GKI symbol table in gki_meta/Module.symvers.
 #
 # KernelSU LKM mode does NOT need CONFIG_KSU=y and does NOT need kernel
@@ -242,9 +242,11 @@ jobs:
           make O=out ARCH="$ARCH" LLVM=1 LLVM_IAS=1 \
             -j"$(nproc)" Image.gz
 
-          # make Image.gz writes vmlinux.symvers; external module builds
-          # and our KMI check expect Module.symvers.
-          cp out/vmlinux.symvers out/Module.symvers
+          # External modules must link against the official GKI symbol
+          # table (it contains symbols exported by GKI modules such as
+          # cqhci), not just the vmlinux exports.  Keep vmlinux.symvers
+          # for the KMI comparison against gki_meta/Module.symvers.
+          cp "$GITHUB_WORKSPACE/gki_meta/Module.symvers" out/Module.symvers
 
           # Read the release after the build: this file is regenerated with
           # the CONFIG_LOCALVERSION set above, and ksud parses it from the
@@ -274,7 +276,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - "$GITHUB_WORKSPACE/gki_meta/Module.symvers" \
-            "$RUNNER_TEMP/ack/out/Module.symvers" \
+            "$RUNNER_TEMP/ack/out/vmlinux.symvers" \
             "$RUNNER_TEMP/kmi-check.txt" <<'PY'
           import sys
 
@@ -328,6 +330,7 @@ jobs:
           cp "$RUNNER_TEMP/ack/out/arch/arm64/boot/Image.gz" "$DEST/"
           cp "$RUNNER_TEMP/ack/out/System.map" "$DEST/"
           cp "$RUNNER_TEMP/ack/out/Module.symvers" "$DEST/"
+          cp "$RUNNER_TEMP/ack/out/vmlinux.symvers" "$DEST/"
           cp "$RUNNER_TEMP/ack/out/.config" "$DEST/config"
           cp gki_meta/gki_defconfig "$DEST/"
           cp dist/modules/*.ko "$DEST/"
@@ -349,8 +352,9 @@ jobs:
 
           (
             cd "$DEST"
-            sha256sum Image.gz System.map Module.symvers config gki_defconfig \
-              MT6765_SoC.symvers BUILD_INFO.txt KMI_CHECK.txt ./*.ko > SHA256SUMS.txt
+            sha256sum Image.gz System.map Module.symvers vmlinux.symvers config \
+              gki_defconfig MT6765_SoC.symvers BUILD_INFO.txt KMI_CHECK.txt ./*.ko \
+              > SHA256SUMS.txt
           )
           tar -C dist -czf "dist/${PKG}.tar.gz" "$PKG"
 
