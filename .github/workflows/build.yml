@@ -241,6 +241,7 @@ jobs:
           export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
           make O=out ARCH="$ARCH" LLVM=1 LLVM_IAS=1 \
             -j"$(nproc)" Image.gz
+          make O=out ARCH="$ARCH" LLVM=1 LLVM_IAS=1 modules_prepare
 
           # External modules need both this kernel's vmlinux exports
           # (e.g. log_read_mmio from CONFIG_TRACE_MMIO_ACCESS) and the GKI
