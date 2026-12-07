@@ -242,11 +242,33 @@ jobs:
           make O=out ARCH="$ARCH" LLVM=1 LLVM_IAS=1 \
             -j"$(nproc)" Image.gz
 
-          # External modules must link against the official GKI symbol
-          # table (it contains symbols exported by GKI modules such as
-          # cqhci), not just the vmlinux exports.  Keep vmlinux.symvers
-          # for the KMI comparison against gki_meta/Module.symvers.
-          cp "$GITHUB_WORKSPACE/gki_meta/Module.symvers" out/Module.symvers
+          # External modules need both this kernel's vmlinux exports
+          # (e.g. log_read_mmio from CONFIG_TRACE_MMIO_ACCESS) and the GKI
+          # module exports from gki_meta/Module.symvers (e.g. cqhci).
+          # Merge them, letting the freshly built vmlinux win.
+          python3 - "$GITHUB_WORKSPACE/gki_meta/Module.symvers" \
+            out/vmlinux.symvers out/Module.symvers <<'PY'
+          import sys
+          ref_path, new_path, out_path = sys.argv[1:4]
+          def load(path):
+              data, order = {}, []
+              for line in open(path, encoding="utf-8", errors="replace"):
+                  fields = line.rstrip("\n").split("\t")
+                  if len(fields) < 2:
+                      continue
+                  sym = fields[1]
+                  if sym not in data:
+                      order.append(sym)
+                  data[sym] = line if line.endswith("\n") else line + "\n"
+              return data, order
+          ref, order = load(ref_path)
+          new, new_order = load(new_path)
+          ref.update(new)
+          order += [s for s in new_order if s not in ref or s not in order]
+          with open(out_path, "w", encoding="utf-8") as fh:
+              for sym in order:
+                  fh.write(ref[sym])
+          PY
 
           # Read the release after the build: this file is regenerated with
           # the CONFIG_LOCALVERSION set above, and ksud parses it from the
