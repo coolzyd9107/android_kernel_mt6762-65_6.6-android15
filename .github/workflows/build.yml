@@ -210,6 +210,10 @@ jobs:
           # Same config as the DDK/GKI module build: gki_defconfig.
           make O=out ARCH="$ARCH" LLVM=1 gki_defconfig
 
+          # mtk-sd links against the cqhci helpers; gki_defconfig leaves
+          # CONFIG_MMC_CQHCI unset, while the MTK kernel builds it in.
+          scripts/config --file out/.config -e MMC_CQHCI
+
           # Keep the KMI generation in the release string:
           # 6.6.143-android15-8-g<sha>-4k.  ksud parses it from the boot
           # image to select aarch64/android15-6.6_kernelsu.ko.
