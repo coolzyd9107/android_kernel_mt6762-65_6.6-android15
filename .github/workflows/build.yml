@@ -13,7 +13,7 @@ name: Build GKI 6.6 kernel + modules
 # This workflow therefore uses the DDK clang (same r510928 build) and the
 # official gki_defconfig, keeps the "-android15-8" release tag that ksud
 # parses to select the LKM, and compares the built vmlinux.symvers CRCs
-# with the official GKI symbol table in gki_meta/Module.symvers.
+# with the clang KDIR Module.symvers shipped in the DDK image.
 #
 # KernelSU LKM mode does NOT need CONFIG_KSU=y and does NOT need kernel
 # source patches: kernelsu.ko is a module.  The kernel side only needs
@@ -115,6 +115,15 @@ jobs:
           CID="$(docker create "$DDK_IMAGE")"
           mkdir -p "$RUNNER_TEMP/toolchain"
           docker cp "$CID:$CLANG_SRC" "$RUNNER_TEMP/toolchain"
+
+          # The DDK image also carries the KDIR (gki_defconfig + r510928)
+          # that kernelsu.ko was built against.  Its Module.symvers is the
+          # clang/KMI reference; gki_meta/Module.symvers is the old GCC
+          # table, whose CRCs do not match a clang kernel.
+          KMI_SYM="$(docker run --rm --entrypoint sh "$DDK_IMAGE" -c \
+            'find /opt/ddk/kdir -name Module.symvers | head -n1')"
+          test -n "$KMI_SYM"
+          docker cp "$CID:$KMI_SYM" "$RUNNER_TEMP/ddk-Module.symvers"
           docker rm -f "$CID" >/dev/null
 
           CLANG_BIN="$(find "$RUNNER_TEMP/toolchain" -type f -path '*/bin/clang' | head -n1)"
@@ -245,9 +254,9 @@ jobs:
 
           # External modules need both this kernel's vmlinux exports
           # (e.g. log_read_mmio from CONFIG_TRACE_MMIO_ACCESS) and the GKI
-          # module exports from gki_meta/Module.symvers (e.g. cqhci).
+          # module exports from the DDK KDIR (e.g. cqhci).
           # Merge them, letting the freshly built vmlinux win.
-          python3 - "$GITHUB_WORKSPACE/gki_meta/Module.symvers" \
+          python3 - "$RUNNER_TEMP/ddk-Module.symvers" \
             out/vmlinux.symvers out/Module.symvers <<'PY'
           import sys
           ref_path, new_path, out_path = sys.argv[1:4]
@@ -297,7 +306,7 @@ jobs:
         id: kmi
         run: |
           set -euo pipefail
-          python3 - "$GITHUB_WORKSPACE/gki_meta/Module.symvers" \
+          python3 - "$RUNNER_TEMP/ddk-Module.symvers" \
             "$RUNNER_TEMP/ack/out/vmlinux.symvers" \
             "$RUNNER_TEMP/kmi-check.txt" <<'PY'
           import sys
