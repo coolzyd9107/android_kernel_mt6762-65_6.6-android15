@@ -3,28 +3,26 @@ name: Build GKI 6.6 kernel + modules
 # KMI-aligned Android 15 / Linux 6.6 build (KMI generation 8).
 #
 # KernelSU (official KSU / BakaSU) ships a prebuilt LKM per KMI.  The
-# module for this device is built by DDK from:
-#   * kernel/common android15-6.6-lts
-#   * the official gki_defconfig
-#   * AOSP clang r510928
-#   * no LTO changes (CONFIG_LTO_NONE)
-# That module is loaded against the running kernel, so this kernel has to
-# expose the same KMI: the same exported-symbol CRCs (CONFIG_MODVERSIONS)
-# and the same kCFI type hashes (CONFIG_CFI_CLANG).  That is why a GCC
-# build, or a clang build with CFI disabled, cannot run the KernelSU LKM.
+# module is built by DDK from kernel/common android15-6.6-lts with the
+# official gki_defconfig and AOSP clang r510928, without LTO changes.
+# It is loaded against the running kernel, so this kernel has to expose
+# the same KMI: the same exported-symbol CRCs (CONFIG_MODVERSIONS) and
+# the same kCFI type hashes (CONFIG_CFI_CLANG).  A GCC build, or a clang
+# build with CFI disabled, cannot load the KernelSU LKM.
 #
-# This workflow therefore uses the same toolchain and the official
-# gki_defconfig, keeps the "-android15-8" release tag that ksud uses to
-# select the LKM, and then compares the built Module.symvers with the
-# official GKI symbol table in gki_meta/Module.symvers.
+# This workflow therefore uses the DDK clang (same r510928 build) and the
+# official gki_defconfig, keeps the "-android15-8" release tag that ksud
+# parses to select the LKM, and compares the built Module.symvers CRCs
+# with the official GKI symbol table in gki_meta/Module.symvers.
 #
 # KernelSU LKM mode does NOT need CONFIG_KSU=y and does NOT need kernel
-# source patches: kernelsu.ko is a module.  What it needs from the kernel
-# is KPROBES/KRETPROBES, KALLSYMS_ALL, BTF, EXT4_FS and CFI - all part of
-# gki_defconfig.  Its syscall hooking uses the sys_enter tracepoint plus a
-# sys_call_table dispatcher; kretprobes are used around syscall_regfunc.
+# source patches: kernelsu.ko is a module.  The kernel side only needs
+# KPROBES/KRETPROBES, KALLSYMS_ALL, BTF, EXT4_FS and CFI, which are all
+# part of gki_defconfig.  KSU's syscall interception is a sys_call_table
+# dispatcher fed by the sys_enter tracepoint (kretprobes are used around
+# syscall_regfunc); it is not a plain kprobe hook.
 #
-# The 40 out-of-tree MT6765 modules are then built with the same LLVM
+# The 40 out-of-tree MT6765 modules are built with the same LLVM
 # toolchain and the same kernel config, so they are CFI-compatible too.
 
 on:
@@ -48,10 +46,6 @@ on:
         description: "Android Common Kernel git repository"
         required: true
         default: "https://android.googlesource.com/kernel/common"
-      clang_version:
-        description: "AOSP clang prebuilt (DDK mapping: r510928)"
-        required: true
-        default: "r510928"
 
 permissions:
   contents: write
@@ -66,11 +60,11 @@ jobs:
       cancel-in-progress: ${{ github.ref_type != 'tag' }}
     env:
       KERNEL_REPO: ${{ inputs.kernel_repo || 'https://android.googlesource.com/kernel/common' }}
+      KERNEL_FALLBACK_REPO: https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common
       KERNEL_BRANCH: android15-6.6
       KERNEL_COMMIT: ${{ inputs.kernel_commit || '170954b20ad9307c64c3ce705b609f50852e65ad' }}
-      CLANG_VERSION: ${{ inputs.clang_version || 'r510928' }}
-      CLANG_BRANCH: main-kernel-build-2024
       KMI_GENERATION: "8"
+      DDK_IMAGE: ghcr.io/ylarod/ddk-min:android15-6.6-20260828
       ARCH: arm64
       LLVM: "1"
       LLVM_IAS: "1"
@@ -94,21 +88,29 @@ jobs:
             bc bison flex libelf-dev libssl-dev \
             build-essential cpio rsync kmod xz-utils zstd openssl \
             dwarves python3
-          # Some AOSP clang prebuilts still link against the old terminfo.
           sudo apt-get install -y --no-install-recommends libtinfo5 || true
           pahole --version
           gcc --version | head -n1
 
-      - name: Fetch official AOSP clang ${{ env.CLANG_VERSION }}
+      - name: Fetch official AOSP clang r510928
         run: |
           set -euo pipefail
-          URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/${CLANG_BRANCH}/${CLANG_VERSION}.tar.gz"
-          curl -fL --retry 5 --retry-delay 10 --retry-all-errors \
-            -o "$RUNNER_TEMP/clang.tar.gz" "$URL"
-          ls -lh "$RUNNER_TEMP/clang.tar.gz"
 
+          # android.googlesource.com/+archive is rejected from some CI
+          # egress ranges (HTTP 400), so take the very same r510928 build
+          # from the official DDK image used to build kernelsu.ko.
+          docker pull "$DDK_IMAGE"
+          CLANG_SRC="$(docker run --rm --entrypoint sh "$DDK_IMAGE" -c '
+            for d in /opt/ddk/clang/*/; do
+              if [ -x "$d/bin/clang" ]; then echo "$d"; break; fi
+            done')"
+          test -n "$CLANG_SRC"
+          echo "clang in DDK image: $CLANG_SRC"
+
+          CID="$(docker create "$DDK_IMAGE")"
           mkdir -p "$RUNNER_TEMP/toolchain"
-          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/toolchain"
+          docker cp "$CID:$CLANG_SRC" "$RUNNER_TEMP/toolchain"
+          docker rm -f "$CID" >/dev/null
 
           CLANG_BIN="$(find "$RUNNER_TEMP/toolchain" -type f -path '*/bin/clang' | head -n1)"
           test -n "$CLANG_BIN"
@@ -126,22 +128,27 @@ jobs:
           rm -rf "$ACK"
           git init -q "$ACK"
           cd "$ACK"
-          git remote add origin "$KERNEL_REPO"
           git config advice.detachedHead false
 
-          ok=0
-          for attempt in 1 2 3; do
-            if git fetch --depth=1 origin "$KERNEL_COMMIT"; then
-              ok=1
-              break
+          fetch_commit() {
+            git remote remove origin 2>/dev/null || true
+            git remote add origin "$1"
+            for attempt in 1 2 3; do
+              if git fetch --depth=1 origin "$KERNEL_COMMIT"; then
+                return 0
+              fi
+              echo "::warning::git fetch from $1 failed (attempt $attempt)"
+              sleep 15
+            done
+            return 1
+          }
+
+          if ! fetch_commit "$KERNEL_REPO"; then
+            echo "::warning::primary repo failed, falling back to mirror"
+            if ! fetch_commit "$KERNEL_FALLBACK_REPO"; then
+              echo "::error::cannot fetch $KERNEL_COMMIT"
+              exit 1
             fi
-            echo "::warning::git fetch failed (attempt $attempt), retrying in 15s"
-            sleep 15
-          done
-          if [ "$ok" -ne 1 ]; then
-            echo "Direct fetch failed, retrying through branch $KERNEL_BRANCH"
-            git fetch --depth=1 origin "$KERNEL_BRANCH"
-            git fetch --depth=1 origin "$KERNEL_COMMIT"
           fi
 
           git checkout --detach FETCH_HEAD
@@ -157,7 +164,7 @@ jobs:
 
           # Keep the KMI generation in the release string:
           # 6.6.143-android15-8-g<sha>-4k.  ksud parses it from the boot
-          # image to pick aarch64/android15-6.6_kernelsu.ko.
+          # image to select aarch64/android15-6.6_kernelsu.ko.
           KERNEL_SHA="$(git rev-parse --short=12 HEAD)"
           scripts/config --file out/.config \
             --set-str LOCALVERSION "-android15-${KMI_GENERATION}-g${KERNEL_SHA}-4k"
@@ -275,7 +282,7 @@ jobs:
             echo "kernel_repo=${KERNEL_REPO}"
             echo "kernel_commit=$(git -C "$RUNNER_TEMP/ack" rev-parse HEAD)"
             echo "kernel_release=${RELEASE}"
-            echo "clang=${CLANG_VERSION}"
+            echo "clang=r510928 (DDK ${DDK_IMAGE##*:})"
             echo "kmi_generation=${KMI_GENERATION}"
             echo "module_repo=${GITHUB_REPOSITORY}"
             echo "module_commit=$(git rev-parse HEAD)"
@@ -304,7 +311,7 @@ jobs:
             echo "| --- | --- |"
             echo "| Kernel commit | \`${KERNEL_COMMIT}\` |"
             echo "| Kernel release | \`$(cat "$RUNNER_TEMP/kernel-release.txt")\` |"
-            echo "| Toolchain | AOSP clang \`${CLANG_VERSION}\` |"
+            echo "| Toolchain | AOSP clang r510928 (DDK image) |"
             echo "| KMI CRC mismatches | ${{ steps.kmi.outputs.mismatch }} |"
             echo "| Modules | $(find dist/modules -maxdepth 1 -name '*.ko' | wc -l) |"
             echo "| Package | \`${{ steps.package.outputs.name }}.tar.gz\` |"
