@@ -71,7 +71,6 @@ jobs:
       CCACHE_DIR: /home/runner/.ccache
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPRESS: "true"
-      CCACHE_COMPILERCHECK: content
       CCACHE_NOHASHDIR: "true"
       CCACHE_BASEDIR: /home/runner/work
     steps:
@@ -141,9 +140,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ runner.os }}-${{ env.KERNEL_COMMIT }}-${{ hashFiles('gki_meta/gki_defconfig', 'gki_meta/headers/mt6765-clk.h', '.github/workflows/build.yml') }}-${{ github.run_id }}
+          key: ccache-${{ runner.os }}-${{ env.KERNEL_COMMIT }}-${{ hashFiles('gki_meta/gki_defconfig', 'gki_meta/headers/**', '.github/workflows/build.yml') }}-${{ github.run_id }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ env.KERNEL_COMMIT }}-${{ hashFiles('gki_meta/gki_defconfig', 'gki_meta/headers/mt6765-clk.h', '.github/workflows/build.yml') }}-
+            ccache-${{ runner.os }}-${{ env.KERNEL_COMMIT }}-${{ hashFiles('gki_meta/gki_defconfig', 'gki_meta/headers/**', '.github/workflows/build.yml') }}-
 
       - name: Fetch Android Common Kernel
         run: |
@@ -177,11 +176,10 @@ jobs:
 
           git checkout --detach FETCH_HEAD
 
-          # mt6765-clk.c uses the MediaTek vendor clock IDs (PMIC_AP=0 and
-          # the IFR IDs shifted by one), which are not in the mainline
-          # mt6765-clk.h.  Only the out-of-tree modules use this header.
-          cp "$GITHUB_WORKSPACE/gki_meta/headers/mt6765-clk.h" \
-             "$RUNNER_TEMP/ack/include/dt-bindings/clock/mt6765-clk.h"
+          # The out-of-tree MTK drivers use MediaTek vendor dt-bindings
+          # headers (clock IDs, power domains, resets) that are not in the
+          # mainline ACK tree.  Overlay them into include/.
+          cp -a "$GITHUB_WORKSPACE/gki_meta/headers/." "$RUNNER_TEMP/ack/include/"
 
           git log -1 --format='Kernel: %H %s'
 
@@ -406,3 +404,10 @@ jobs:
             gh release create "$TAG" "dist/${PKG}.tar.gz" "dist/${PKG}-AK3.zip" \
               --title "$TAG" --generate-notes
           fi
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ env.KERNEL_COMMIT }}-${{ hashFiles('gki_meta/gki_defconfig', 'gki_meta/headers/**', '.github/workflows/build.yml') }}-${{ github.run_id }}
