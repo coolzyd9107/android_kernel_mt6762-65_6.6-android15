@@ -1,15 +1,31 @@
-name: Build GKI 6.6 modules
+name: Build GKI 6.6 kernel + modules
 
-# Rebuilds the MT6765/MT6762 out-of-tree modules against an unmodified
-# Google Android Common Kernel (android15-6.6), following README.md:
+# KMI-aligned Android 15 / Linux 6.6 build (KMI generation 8).
 #
-#   1. fetch ACK commit 170954b20ad9 ("android15-6.6-2026-10")
-#   2. ack_gcc_out.config -> Image.gz + modules_prepare
-#   3. KDIR=<ack>/out ./build.sh
+# KernelSU (official KSU / BakaSU) ships a prebuilt LKM per KMI.  The
+# module for this device is built by DDK from:
+#   * kernel/common android15-6.6-lts
+#   * the official gki_defconfig
+#   * AOSP clang r510928
+#   * no LTO changes (CONFIG_LTO_NONE)
+# That module is loaded against the running kernel, so this kernel has to
+# expose the same KMI: the same exported-symbol CRCs (CONFIG_MODVERSIONS)
+# and the same kCFI type hashes (CONFIG_CFI_CLANG).  That is why a GCC
+# build, or a clang build with CFI disabled, cannot run the KernelSU LKM.
 #
-# Output: one tarball with Image.gz, all 40 .ko modules, Module.symvers,
-# System.map, .config and SHA256SUMS. Tag pushes (v*) additionally publish
-# a GitHub Release with that tarball.
+# This workflow therefore uses the same toolchain and the official
+# gki_defconfig, keeps the "-android15-8" release tag that ksud uses to
+# select the LKM, and then compares the built Module.symvers with the
+# official GKI symbol table in gki_meta/Module.symvers.
+#
+# KernelSU LKM mode does NOT need CONFIG_KSU=y and does NOT need kernel
+# source patches: kernelsu.ko is a module.  What it needs from the kernel
+# is KPROBES/KRETPROBES, KALLSYMS_ALL, BTF, EXT4_FS and CFI - all part of
+# gki_defconfig.  Its syscall hooking uses the sys_enter tracepoint plus a
+# sys_call_table dispatcher; kretprobes are used around syscall_regfunc.
+#
+# The 40 out-of-tree MT6765 modules are then built with the same LLVM
+# toolchain and the same kernel config, so they are CFI-compatible too.
 
 on:
   push:
@@ -32,6 +48,10 @@ on:
         description: "Android Common Kernel git repository"
         required: true
         default: "https://android.googlesource.com/kernel/common"
+      clang_version:
+        description: "AOSP clang prebuilt (DDK mapping: r510928)"
+        required: true
+        default: "r510928"
 
 permissions:
   contents: write
@@ -48,8 +68,12 @@ jobs:
       KERNEL_REPO: ${{ inputs.kernel_repo || 'https://android.googlesource.com/kernel/common' }}
       KERNEL_BRANCH: android15-6.6
       KERNEL_COMMIT: ${{ inputs.kernel_commit || '170954b20ad9307c64c3ce705b609f50852e65ad' }}
+      CLANG_VERSION: ${{ inputs.clang_version || 'r510928' }}
+      CLANG_BRANCH: main-kernel-build-2024
+      KMI_GENERATION: "8"
       ARCH: arm64
-      CROSS_COMPILE: aarch64-linux-gnu-
+      LLVM: "1"
+      LLVM_IAS: "1"
     steps:
       - name: Check out module repository
         uses: actions/checkout@v4
@@ -68,9 +92,32 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libelf-dev libssl-dev \
-            build-essential cpio rsync kmod xz-utils zstd \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
-          aarch64-linux-gnu-gcc --version | head -n1
+            build-essential cpio rsync kmod xz-utils zstd openssl \
+            dwarves python3
+          # Some AOSP clang prebuilts still link against the old terminfo.
+          sudo apt-get install -y --no-install-recommends libtinfo5 || true
+          pahole --version
+          gcc --version | head -n1
+
+      - name: Fetch official AOSP clang ${{ env.CLANG_VERSION }}
+        run: |
+          set -euo pipefail
+          URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/${CLANG_BRANCH}/${CLANG_VERSION}.tar.gz"
+          curl -fL --retry 5 --retry-delay 10 --retry-all-errors \
+            -o "$RUNNER_TEMP/clang.tar.gz" "$URL"
+          ls -lh "$RUNNER_TEMP/clang.tar.gz"
+
+          mkdir -p "$RUNNER_TEMP/toolchain"
+          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/toolchain"
+
+          CLANG_BIN="$(find "$RUNNER_TEMP/toolchain" -type f -path '*/bin/clang' | head -n1)"
+          test -n "$CLANG_BIN"
+          CLANG_DIR="$(dirname "$(dirname "$CLANG_BIN")")"
+          test -x "$CLANG_DIR/bin/ld.lld"
+          echo "$CLANG_DIR/bin" >> "$GITHUB_PATH"
+
+          "$CLANG_DIR/bin/clang" --version
+          "$CLANG_DIR/bin/ld.lld" --version
 
       - name: Fetch Android Common Kernel
         run: |
@@ -100,31 +147,56 @@ jobs:
           git checkout --detach FETCH_HEAD
           git log -1 --format='Kernel: %H %s'
 
-      - name: Configure kernel
+      - name: Configure official GKI kernel
         working-directory: ${{ runner.temp }}/ack
         run: |
           set -euo pipefail
-          mkdir -p out
-          cp "$GITHUB_WORKSPACE/gki_meta/ack_gcc_out.config" out/.config
-          make O=out ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
-          make -s O=out ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" kernelrelease \
+
+          # Same config as the DDK/GKI module build: gki_defconfig.
+          make O=out ARCH="$ARCH" LLVM=1 gki_defconfig
+
+          # Keep the KMI generation in the release string:
+          # 6.6.143-android15-8-g<sha>-4k.  ksud parses it from the boot
+          # image to pick aarch64/android15-6.6_kernelsu.ko.
+          KERNEL_SHA="$(git rev-parse --short=12 HEAD)"
+          scripts/config --file out/.config \
+            --set-str LOCALVERSION "-android15-${KMI_GENERATION}-g${KERNEL_SHA}-4k"
+
+          make O=out ARCH="$ARCH" LLVM=1 olddefconfig
+          make -s O=out ARCH="$ARCH" LLVM=1 kernelrelease \
             | tee "$RUNNER_TEMP/kernel-release.txt"
-          grep -E '^CONFIG_LOCALVERSION=' out/.config
+
+          # Requirements for a KMI/CFI compatible kernel and for the
+          # KernelSU LKM (all provided by the official gki_defconfig).
+          for opt in CFI_CLANG KALLSYMS_ALL DEBUG_INFO_BTF KPROBES \
+                     KRETPROBES MODULES MODVERSIONS EXT4_FS; do
+            if ! grep -q "^CONFIG_${opt}=y" out/.config; then
+              echo "::error::CONFIG_${opt}=y is missing"
+              exit 1
+            fi
+          done
+          if ! grep -q '^CONFIG_CC_IS_CLANG=y' out/.config; then
+            echo "::error::kernel was not configured with clang"
+            exit 1
+          fi
+          if ! grep -q '^CONFIG_LTO_NONE=y' out/.config; then
+            echo "::error::expected CONFIG_LTO_NONE=y (DDK/GKI setting)"
+            exit 1
+          fi
+          if grep -q '^CONFIG_CFI_PERMISSIVE=y' out/.config; then
+            echo "::error::CONFIG_CFI_PERMISSIVE must not be enabled"
+            exit 1
+          fi
+
+          grep -E '^CONFIG_(CC_IS_CLANG|CFI_CLANG|SHADOW_CALL_STACK|LTO|MODVERSIONS|MODULE_SIG|MODULE_SIG_PROTECT|KPROBES|KRETPROBES|KALLSYMS_ALL|DEBUG_INFO_BTF|EXT4_FS|LOCALVERSION)=' out/.config
 
       - name: Build kernel Image.gz
         working-directory: ${{ runner.temp }}/ack
         run: |
           set -euo pipefail
-          make O=out ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" \
+          make O=out ARCH="$ARCH" LLVM=1 LLVM_IAS=1 \
             -j"$(nproc)" Image.gz
-          ls -lh out/arch/arm64/boot/Image.gz
-
-      - name: Prepare external module build
-        working-directory: ${{ runner.temp }}/ack
-        run: |
-          set -euo pipefail
-          make O=out ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" modules_prepare
-          ls -l out/Module.symvers
+          ls -lh out/arch/arm64/boot/Image.gz out/Module.symvers out/vmlinux
 
       - name: Build out-of-tree SoC modules
         env:
@@ -133,6 +205,51 @@ jobs:
         run: |
           set -euo pipefail
           bash ./build.sh
+
+      - name: Compare KMI with official GKI Module.symvers
+        id: kmi
+        run: |
+          set -euo pipefail
+          python3 - "$GITHUB_WORKSPACE/gki_meta/Module.symvers" \
+            "$RUNNER_TEMP/ack/out/Module.symvers" \
+            "$RUNNER_TEMP/kmi-check.txt" <<'PY'
+          import sys
+
+          ref_path, new_path, out_path = sys.argv[1:4]
+
+          def load(path):
+              data = {}
+              with open(path, encoding="utf-8", errors="replace") as fh:
+                  for line in fh:
+                      fields = line.split()
+                      if len(fields) < 2:
+                          continue
+                      crc, sym = fields[0], fields[1]
+                      if crc != "0x00000000":
+                          data[sym] = crc
+              return data
+
+          ref = load(ref_path)
+          new = load(new_path)
+          common = sorted(set(ref) & set(new))
+          bad = [(s, ref[s], new[s]) for s in common if ref[s] != new[s]]
+
+          lines = [
+              f"reference symbols : {len(ref)}",
+              f"built symbols     : {len(new)}",
+              f"common symbols    : {len(common)}",
+              f"mismatched CRCs   : {len(bad)}",
+          ]
+          for sym, r, n in bad[:40]:
+              lines.append(f"  {sym}: reference {r}, built {n}")
+
+          report = "\n".join(lines) + "\n"
+          print(report)
+          open(out_path, "w", encoding="utf-8").write(report)
+          with open(out_path + ".count", "w", encoding="utf-8") as fh:
+              fh.write(str(len(bad)))
+          PY
+          echo "mismatch=$(cat "$RUNNER_TEMP/kmi-check.txt.count")" >> "$GITHUB_OUTPUT"
 
       - name: Package artifacts
         id: package
@@ -152,14 +269,17 @@ jobs:
           cp gki_meta/gki_defconfig "$DEST/"
           cp dist/modules/*.ko "$DEST/"
           cp dist/modules/MT6765_SoC.symvers "$DEST/"
+          cp "$RUNNER_TEMP/kmi-check.txt" "$DEST/KMI_CHECK.txt"
 
           {
             echo "kernel_repo=${KERNEL_REPO}"
             echo "kernel_commit=$(git -C "$RUNNER_TEMP/ack" rev-parse HEAD)"
             echo "kernel_release=${RELEASE}"
+            echo "clang=${CLANG_VERSION}"
+            echo "kmi_generation=${KMI_GENERATION}"
             echo "module_repo=${GITHUB_REPOSITORY}"
             echo "module_commit=$(git rev-parse HEAD)"
-            echo "compiler=$(aarch64-linux-gnu-gcc --version | head -n1)"
+            echo "compiler=$(clang --version | head -n1)"
             echo "modules=$(find "$DEST" -maxdepth 1 -name '*.ko' | wc -l)"
             echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > "$DEST/BUILD_INFO.txt"
@@ -167,7 +287,7 @@ jobs:
           (
             cd "$DEST"
             sha256sum Image.gz System.map Module.symvers config gki_defconfig \
-              MT6765_SoC.symvers BUILD_INFO.txt ./*.ko > SHA256SUMS.txt
+              MT6765_SoC.symvers BUILD_INFO.txt KMI_CHECK.txt ./*.ko > SHA256SUMS.txt
           )
           tar -C dist -czf "dist/${PKG}.tar.gz" "$PKG"
 
@@ -184,6 +304,8 @@ jobs:
             echo "| --- | --- |"
             echo "| Kernel commit | \`${KERNEL_COMMIT}\` |"
             echo "| Kernel release | \`$(cat "$RUNNER_TEMP/kernel-release.txt")\` |"
+            echo "| Toolchain | AOSP clang \`${CLANG_VERSION}\` |"
+            echo "| KMI CRC mismatches | ${{ steps.kmi.outputs.mismatch }} |"
             echo "| Modules | $(find dist/modules -maxdepth 1 -name '*.ko' | wc -l) |"
             echo "| Package | \`${{ steps.package.outputs.name }}.tar.gz\` |"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -195,6 +317,13 @@ jobs:
           path: dist/${{ steps.package.outputs.name }}.tar.gz
           if-no-files-found: error
           retention-days: 30
+
+      - name: Enforce KMI compatibility
+        if: steps.kmi.outputs.mismatch != '0'
+        run: |
+          echo "::error::KMI CRCs differ from the official GKI symbol table"
+          cat "$RUNNER_TEMP/kmi-check.txt"
+          exit 1
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
