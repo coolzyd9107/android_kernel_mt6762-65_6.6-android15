@@ -1,0 +1,212 @@
+name: Build GKI 6.6 modules
+
+# Rebuilds the MT6765/MT6762 out-of-tree modules against an unmodified
+# Google Android Common Kernel (android15-6.6), following README.md:
+#
+#   1. fetch ACK commit 170954b20ad9 ("android15-6.6-2026-10")
+#   2. ack_gcc_out.config -> Image.gz + modules_prepare
+#   3. KDIR=<ack>/out ./build.sh
+#
+# Output: one tarball with Image.gz, all 40 .ko modules, Module.symvers,
+# System.map, .config and SHA256SUMS. Tag pushes (v*) additionally publish
+# a GitHub Release with that tarball.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "build.sh"
+      - "modules/**"
+      - "gki_meta/**"
+      - "configs/**"
+      - "vendor_headers/**"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+    inputs:
+      kernel_commit:
+        description: "android15-6.6 commit (full SHA or branch name)"
+        required: true
+        default: "170954b20ad9307c64c3ce705b609f50852e65ad"
+      kernel_repo:
+        description: "Android Common Kernel git repository"
+        required: true
+        default: "https://android.googlesource.com/kernel/common"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build kernel + 40 modules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    concurrency:
+      group: gki-build-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref_type != 'tag' }}
+    env:
+      KERNEL_REPO: ${{ inputs.kernel_repo || 'https://android.googlesource.com/kernel/common' }}
+      KERNEL_BRANCH: android15-6.6
+      KERNEL_COMMIT: ${{ inputs.kernel_commit || '170954b20ad9307c64c3ce705b609f50852e65ad' }}
+      ARCH: arm64
+      CROSS_COMPILE: aarch64-linux-gnu-
+    steps:
+      - name: Check out module repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev \
+            build-essential cpio rsync kmod xz-utils zstd \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -n1
+
+      - name: Fetch Android Common Kernel
+        run: |
+          set -euo pipefail
+          ACK="$RUNNER_TEMP/ack"
+          rm -rf "$ACK"
+          git init -q "$ACK"
+          cd "$ACK"
+          git remote add origin "$KERNEL_REPO"
+          git config advice.detachedHead false
+
+          ok=0
+          for attempt in 1 2 3; do
+            if git fetch --depth=1 origin "$KERNEL_COMMIT"; then
+              ok=1
+              break
+            fi
+            echo "::warning::git fetch failed (attempt $attempt), retrying in 15s"
+            sleep 15
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "Direct fetch failed, retrying through branch $KERNEL_BRANCH"
+            git fetch --depth=1 origin "$KERNEL_BRANCH"
+            git fetch --depth=1 origin "$KERNEL_COMMIT"
+          fi
+
+          git checkout --detach FETCH_HEAD
+          git log -1 --format='Kernel: %H %s'
+
+      - name: Configure kernel
+        working-directory: ${{ runner.temp }}/ack
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp "$GITHUB_WORKSPACE/gki_meta/ack_gcc_out.config" out/.config
+          make O=out ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
+          make -s O=out ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" kernelrelease \
+            | tee "$RUNNER_TEMP/kernel-release.txt"
+          grep -E '^CONFIG_LOCALVERSION=' out/.config
+
+      - name: Build kernel Image.gz
+        working-directory: ${{ runner.temp }}/ack
+        run: |
+          set -euo pipefail
+          make O=out ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" \
+            -j"$(nproc)" Image.gz
+          ls -lh out/arch/arm64/boot/Image.gz
+
+      - name: Prepare external module build
+        working-directory: ${{ runner.temp }}/ack
+        run: |
+          set -euo pipefail
+          make O=out ARCH="$ARCH" CROSS_COMPILE="$CROSS_COMPILE" modules_prepare
+          ls -l out/Module.symvers
+
+      - name: Build out-of-tree SoC modules
+        env:
+          KDIR: ${{ runner.temp }}/ack/out
+          OUT_DIR: ${{ github.workspace }}/dist/modules
+        run: |
+          set -euo pipefail
+          bash ./build.sh
+
+      - name: Package artifacts
+        id: package
+        run: |
+          set -euo pipefail
+          RELEASE="$(cat "$RUNNER_TEMP/kernel-release.txt")"
+          KERNEL_SHA="$(git -C "$RUNNER_TEMP/ack" rev-parse --short=12 HEAD)"
+          REPO_SHA="$(git rev-parse --short=7 HEAD)"
+          PKG="mt6765-gki-${RELEASE}-${KERNEL_SHA}-${REPO_SHA}"
+          DEST="dist/$PKG"
+          mkdir -p "$DEST"
+
+          cp "$RUNNER_TEMP/ack/out/arch/arm64/boot/Image.gz" "$DEST/"
+          cp "$RUNNER_TEMP/ack/out/System.map" "$DEST/"
+          cp "$RUNNER_TEMP/ack/out/Module.symvers" "$DEST/"
+          cp "$RUNNER_TEMP/ack/out/.config" "$DEST/config"
+          cp gki_meta/gki_defconfig "$DEST/"
+          cp dist/modules/*.ko "$DEST/"
+          cp dist/modules/MT6765_SoC.symvers "$DEST/"
+
+          {
+            echo "kernel_repo=${KERNEL_REPO}"
+            echo "kernel_commit=$(git -C "$RUNNER_TEMP/ack" rev-parse HEAD)"
+            echo "kernel_release=${RELEASE}"
+            echo "module_repo=${GITHUB_REPOSITORY}"
+            echo "module_commit=$(git rev-parse HEAD)"
+            echo "compiler=$(aarch64-linux-gnu-gcc --version | head -n1)"
+            echo "modules=$(find "$DEST" -maxdepth 1 -name '*.ko' | wc -l)"
+            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > "$DEST/BUILD_INFO.txt"
+
+          (
+            cd "$DEST"
+            sha256sum Image.gz System.map Module.symvers config gki_defconfig \
+              MT6765_SoC.symvers BUILD_INFO.txt ./*.ko > SHA256SUMS.txt
+          )
+          tar -C dist -czf "dist/${PKG}.tar.gz" "$PKG"
+
+          echo "name=$PKG" >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          ls -lh "dist/${PKG}.tar.gz"
+
+      - name: Write job summary
+        run: |
+          {
+            echo "### MT6765 GKI 6.6 build"
+            echo ""
+            echo "| Item | Value |"
+            echo "| --- | --- |"
+            echo "| Kernel commit | \`${KERNEL_COMMIT}\` |"
+            echo "| Kernel release | \`$(cat "$RUNNER_TEMP/kernel-release.txt")\` |"
+            echo "| Modules | $(find dist/modules -maxdepth 1 -name '*.ko' | wc -l) |"
+            echo "| Package | \`${{ steps.package.outputs.name }}.tar.gz\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/${{ steps.package.outputs.name }}.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PKG="${{ steps.package.outputs.name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/${PKG}.tar.gz" --clobber
+          else
+            gh release create "$TAG" "dist/${PKG}.tar.gz" \
+              --title "$TAG" --generate-notes
+          fi
