@@ -170,8 +170,6 @@ jobs:
             --set-str LOCALVERSION "-android15-${KMI_GENERATION}-g${KERNEL_SHA}-4k"
 
           make O=out ARCH="$ARCH" LLVM=1 olddefconfig
-          make -s O=out ARCH="$ARCH" LLVM=1 kernelrelease \
-            | tee "$RUNNER_TEMP/kernel-release.txt"
 
           # Requirements for a KMI/CFI compatible kernel and for the
           # KernelSU LKM (all provided by the official gki_defconfig).
@@ -203,6 +201,20 @@ jobs:
           set -euo pipefail
           make O=out ARCH="$ARCH" LLVM=1 LLVM_IAS=1 \
             -j"$(nproc)" Image.gz
+
+          # make Image.gz writes vmlinux.symvers; external module builds
+          # and our KMI check expect Module.symvers.
+          cp out/vmlinux.symvers out/Module.symvers
+
+          # Read the release after the build: this file is regenerated with
+          # the CONFIG_LOCALVERSION set above, and ksud parses it from the
+          # boot image to pick the KernelSU LKM.
+          RELEASE="$(cat out/include/config/kernel.release)"
+          case "$RELEASE" in
+            *android15-8*) ;;
+            *) echo "::error::unexpected kernel release: $RELEASE"; exit 1 ;;
+          esac
+          echo "$RELEASE" | tee "$RUNNER_TEMP/kernel-release.txt"
           ls -lh out/arch/arm64/boot/Image.gz out/Module.symvers out/vmlinux
 
       - name: Build out-of-tree SoC modules
