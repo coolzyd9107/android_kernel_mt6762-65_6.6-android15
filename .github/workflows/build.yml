@@ -248,37 +248,11 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
+          # Build the image and the GKI in-tree modules.  The modules pass
+          # produces the full clang Module.symvers (cqhci, cfg80211, ...)
+          # that the out-of-tree drivers link against.
           make O=out ARCH="$ARCH" LLVM=1 LLVM_IAS=1 \
-            -j"$(nproc)" Image.gz
-          make O=out ARCH="$ARCH" LLVM=1 LLVM_IAS=1 modules_prepare
-
-          # External modules need both this kernel's vmlinux exports
-          # (e.g. log_read_mmio from CONFIG_TRACE_MMIO_ACCESS) and the GKI
-          # module exports from the DDK KDIR (e.g. cqhci).
-          # Merge them, letting the freshly built vmlinux win.
-          python3 - "$RUNNER_TEMP/ddk-Module.symvers" \
-            out/vmlinux.symvers out/Module.symvers <<'PY'
-          import sys
-          ref_path, new_path, out_path = sys.argv[1:4]
-          def load(path):
-              data, order = {}, []
-              for line in open(path, encoding="utf-8", errors="replace"):
-                  fields = line.rstrip("\n").split("\t")
-                  if len(fields) < 2:
-                      continue
-                  sym = fields[1]
-                  if sym not in data:
-                      order.append(sym)
-                  data[sym] = line if line.endswith("\n") else line + "\n"
-              return data, order
-          ref, order = load(ref_path)
-          new, new_order = load(new_path)
-          ref.update(new)
-          order += [s for s in new_order if s not in ref or s not in order]
-          with open(out_path, "w", encoding="utf-8") as fh:
-              for sym in order:
-                  fh.write(ref[sym])
-          PY
+            -j"$(nproc)" Image.gz modules
 
           # Read the release after the build: this file is regenerated with
           # the CONFIG_LOCALVERSION set above, and ksud parses it from the
