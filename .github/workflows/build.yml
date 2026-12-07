@@ -286,7 +286,6 @@ jobs:
         env:
           KDIR: ${{ runner.temp }}/ack/out
           OUT_DIR: ${{ github.workspace }}/dist/modules
-          MAKEFLAGS: "-k"
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
