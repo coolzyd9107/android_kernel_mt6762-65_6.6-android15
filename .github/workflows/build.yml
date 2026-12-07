@@ -142,7 +142,7 @@ jobs:
           path: ~/.ccache
           key: ccache-${{ runner.os }}-${{ env.KERNEL_COMMIT }}-${{ hashFiles('gki_meta/gki_defconfig', 'gki_meta/headers/**', '.github/workflows/build.yml') }}-${{ github.run_id }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ env.KERNEL_COMMIT }}-${{ hashFiles('gki_meta/gki_defconfig', 'gki_meta/headers/**', '.github/workflows/build.yml') }}-
+            ccache-${{ runner.os }}-${{ env.KERNEL_COMMIT }}-
 
       - name: Fetch Android Common Kernel
         run: |
@@ -180,6 +180,16 @@ jobs:
           # headers (clock IDs, power domains, resets) that are not in the
           # mainline ACK tree.  Overlay them into include/.
           cp -a "$GITHUB_WORKSPACE/gki_meta/headers/." "$RUNNER_TEMP/ack/include/"
+
+          # Android 15 MTK PMIC IRQ wake bookkeeping (vendor "Wave 5").
+          python3 - <<'PY'
+          p = "include/linux/mfd/mt6358/core.h"
+          s = open(p).read()
+          marker = "\tconst struct irq_top_t *pmic_ints;\n};"
+          if "wake_count" not in s:
+              s = s.replace(marker, "\tconst struct irq_top_t *pmic_ints;\n\tint wake_count;\n\tbool eint_wake_enabled;\n\tbool wake_dirty;\n};")
+              open(p, "w").write(s)
+          PY
 
           git log -1 --format='Kernel: %H %s'
 
@@ -252,6 +262,7 @@ jobs:
         env:
           KDIR: ${{ runner.temp }}/ack/out
           OUT_DIR: ${{ github.workspace }}/dist/modules
+          MAKEFLAGS: "-k"
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
