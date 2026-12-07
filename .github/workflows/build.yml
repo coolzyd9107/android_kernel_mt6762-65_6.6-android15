@@ -68,6 +68,12 @@ jobs:
       ARCH: arm64
       LLVM: "1"
       LLVM_IAS: "1"
+      CCACHE_DIR: /home/runner/.ccache
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPRESS: "true"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_BASEDIR: /home/runner/work
     steps:
       - name: Check out module repository
         uses: actions/checkout@v4
@@ -87,7 +93,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libelf-dev libssl-dev \
             build-essential cpio rsync kmod xz-utils zstd openssl \
-            dwarves python3
+            dwarves python3 ccache zip
           sudo apt-get install -y --no-install-recommends libtinfo5 || true
           pahole --version
           gcc --version | head -n1
@@ -121,6 +127,24 @@ jobs:
           "$CLANG_DIR/bin/clang" --version
           "$CLANG_DIR/bin/ld.lld" --version
 
+      - name: Set up ccache
+        run: |
+          set -euo pipefail
+          ccache --version
+          mkdir -p "$RUNNER_TEMP/ccache-bin" "$CCACHE_DIR"
+          ln -sf "$(command -v ccache)" "$RUNNER_TEMP/ccache-bin/clang"
+          ln -sf "$(command -v ccache)" "$RUNNER_TEMP/ccache-bin/clang++"
+          ccache -M "$CCACHE_MAXSIZE" >/dev/null
+          ccache -s
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ env.KERNEL_COMMIT }}-${{ hashFiles('gki_meta/gki_defconfig', 'gki_meta/headers/mt6765-clk.h', '.github/workflows/build.yml') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ env.KERNEL_COMMIT }}-${{ hashFiles('gki_meta/gki_defconfig', 'gki_meta/headers/mt6765-clk.h', '.github/workflows/build.yml') }}-
+
       - name: Fetch Android Common Kernel
         run: |
           set -euo pipefail
@@ -152,6 +176,13 @@ jobs:
           fi
 
           git checkout --detach FETCH_HEAD
+
+          # mt6765-clk.c uses the MediaTek vendor clock IDs (PMIC_AP=0 and
+          # the IFR IDs shifted by one), which are not in the mainline
+          # mt6765-clk.h.  Only the out-of-tree modules use this header.
+          cp "$GITHUB_WORKSPACE/gki_meta/headers/mt6765-clk.h" \
+             "$RUNNER_TEMP/ack/include/dt-bindings/clock/mt6765-clk.h"
+
           git log -1 --format='Kernel: %H %s'
 
       - name: Configure official GKI kernel
@@ -199,6 +230,7 @@ jobs:
         working-directory: ${{ runner.temp }}/ack
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
           make O=out ARCH="$ARCH" LLVM=1 LLVM_IAS=1 \
             -j"$(nproc)" Image.gz
 
@@ -216,6 +248,7 @@ jobs:
           esac
           echo "$RELEASE" | tee "$RUNNER_TEMP/kernel-release.txt"
           ls -lh out/arch/arm64/boot/Image.gz out/Module.symvers out/vmlinux
+          ccache -s
 
       - name: Build out-of-tree SoC modules
         env:
@@ -223,7 +256,9 @@ jobs:
           OUT_DIR: ${{ github.workspace }}/dist/modules
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
           bash ./build.sh
+          ccache -s
 
       - name: Compare KMI with official GKI Module.symvers
         id: kmi
@@ -314,6 +349,16 @@ jobs:
           echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
           ls -lh "dist/${PKG}.tar.gz"
 
+      - name: Build AnyKernel3 zip
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://github.com/coolzyd9107/AnyKernel3.git "$RUNNER_TEMP/ak3"
+          cp anykernel/anykernel.sh "$RUNNER_TEMP/ak3/anykernel.sh"
+          cp "$RUNNER_TEMP/ack/out/arch/arm64/boot/Image.gz" "$RUNNER_TEMP/ak3/Image.gz"
+          PKG="${{ steps.package.outputs.name }}"
+          (cd "$RUNNER_TEMP/ak3" && zip -r9 "$GITHUB_WORKSPACE/dist/${PKG}-AK3.zip" . -x '.git/*')
+          ls -lh "dist/${PKG}-AK3.zip"
+
       - name: Write job summary
         run: |
           {
@@ -327,13 +372,16 @@ jobs:
             echo "| KMI CRC mismatches | ${{ steps.kmi.outputs.mismatch }} |"
             echo "| Modules | $(find dist/modules -maxdepth 1 -name '*.ko' | wc -l) |"
             echo "| Package | \`${{ steps.package.outputs.name }}.tar.gz\` |"
+            echo "| AnyKernel3 | \`${{ steps.package.outputs.name }}-AK3.zip\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}
-          path: dist/${{ steps.package.outputs.name }}.tar.gz
+          path: |
+            dist/${{ steps.package.outputs.name }}.tar.gz
+            dist/${{ steps.package.outputs.name }}-AK3.zip
           if-no-files-found: error
           retention-days: 30
 
@@ -353,8 +401,8 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           PKG="${{ steps.package.outputs.name }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "dist/${PKG}.tar.gz" --clobber
+            gh release upload "$TAG" "dist/${PKG}.tar.gz" "dist/${PKG}-AK3.zip" --clobber
           else
-            gh release create "$TAG" "dist/${PKG}.tar.gz" \
+            gh release create "$TAG" "dist/${PKG}.tar.gz" "dist/${PKG}-AK3.zip" \
               --title "$TAG" --generate-notes
           fi
