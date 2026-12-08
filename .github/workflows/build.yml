@@ -325,7 +325,11 @@ jobs:
           export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
           # Match the stock stripped modules and keep the ext4 vendor image
           # replacement small (when that step is added).
-          for ko in dist/modules/*.ko; do llvm-strip -d "$ko"; done
+          for ko in dist/modules/*.ko; do
+            llvm-strip -d "$ko"
+            llvm-objcopy --remove-section .BTF --remove-section .BTF.ext \
+              --remove-section .comment "$ko" 2>/dev/null || true
+          done
           python3 bf61/stage_modules.py \
             --soc dist/modules --board dist/modules \
             --bf61 "$RUNNER_TEMP/bf61" --out dist/stages

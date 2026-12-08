@@ -15,6 +15,16 @@ if ! debugfs -R "stat $DIR" "$OUT" >/dev/null 2>&1; then
 fi
 debugfs -R "stat $DIR" "$OUT" >/dev/null
 
+# Remove the old modules first, so their blocks are available for the
+# (larger) clang/CFI rebuilds.
+for ko in "$STAGE"/lib/modules/*.ko; do
+  name=$(basename "$ko")
+  debugfs -w -R "rm $DIR/$name" "$OUT" >/dev/null 2>&1 || true
+done
+for old in wlan_drv_gen4m.ko wmt_chrdev_wifi.ko; do
+  debugfs -w -R "rm $DIR/$old" "$OUT" >/dev/null 2>&1 || true
+done
+
 FREE=$(debugfs -R "stats" "$OUT" 2>/dev/null | awk '/Free blocks:/{print $3}' | head -n1)
 NEED_KB=$(du -sk "$STAGE/lib/modules" | awk '{print $1}')
 if [ -n "$FREE" ]; then
@@ -28,13 +38,7 @@ fi
 
 for ko in "$STAGE"/lib/modules/*.ko; do
   name=$(basename "$ko")
-  debugfs -w -R "rm $DIR/$name" "$OUT" >/dev/null 2>&1 || true
   debugfs -w -R "write $ko $DIR/$name" "$OUT" >/dev/null
-done
-
-# Modules renamed by this tree; drop the stale stock files.
-for old in wlan_drv_gen4m.ko wmt_chrdev_wifi.ko; do
-  debugfs -w -R "rm $DIR/$old" "$OUT" >/dev/null 2>&1 || true
 done
 
 for f in modules.load modules.dep modules.alias modules.softdep; do
