@@ -256,6 +256,22 @@ jobs:
 
           make O=out ARCH="$ARCH" LLVM=1 olddefconfig
 
+          # Bring-up switch (C4): the board hangs inside
+          # armv8_pmu_driver_init() - the initcall starts and never returns,
+          # even with the /pmu DT node disabled and nmi_watchdog=0, so the
+          # PMU driver is compiled out for now (drivers/perf/arm_pmuv3.c is
+          # gated by CONFIG_ARM_PMUV3).  perf is not needed for the port and
+          # kernelsu.ko does not use any perf symbol, so this does not touch
+          # the KMI symbol CRCs.  Set C4_DISABLE_PMU=0 to get the regular
+          # image back.
+          if [ "${C4_DISABLE_PMU:-1}" = "1" ]; then
+            scripts/config --file out/.config -d ARM_PMUV3 -d ARM_PMU
+            scripts/config --file out/.config \
+              --set-str LOCALVERSION "-android15-${KMI_GENERATION}-g${KERNEL_SHA}-4k-c4nopmu"
+            make O=out ARCH="$ARCH" LLVM=1 olddefconfig
+            grep -E '^CONFIG_(ARM_PMU|ARM_PMUV3)' out/.config || echo "CONFIG_ARM_PMU/ARM_PMUV3 are off"
+          fi
+
           # Requirements for a KMI/CFI compatible kernel and for the
           # KernelSU LKM (all provided by the official gki_defconfig).
           for opt in CFI_CLANG KALLSYMS_ALL DEBUG_INFO_BTF KPROBES \

@@ -95,4 +95,15 @@
 			status = "disabled";
 		};
 	};
+
+	fragment@3 {
+		/* Makes it obvious from the kernel log ("Machine model: ...")
+		 * whether the merged board DT is the one the kernel actually
+		 * booted with. */
+		target-path = "/";
+
+		__overlay__ {
+			model = "KeenPlus C4 (GKI 6.6 port)";
+		};
+	};
 };
