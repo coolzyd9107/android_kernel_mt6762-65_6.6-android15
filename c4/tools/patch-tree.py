@@ -99,8 +99,55 @@ def patch_inet6() -> None:
     p.write_text(src)
 
 
+def patch_igmp6() -> None:
+    """The inet6 trace showed inet6_ndisc ok but no inet6_igmp6 ok."""
+    p = ROOT / "net/ipv6/mcast.c"
+    src = p.read_text()
+    marks = [
+        # in igmp6_net_init()
+        ("\tinet6_sk(net->ipv6.igmp_sk)->hop_limit = 1;\n",
+         "C4 igmp6_sk1 ok"),
+        ("\terr = igmp6_proc_init(net);\n", "C4 igmp6_sk2 ok"),
+        ("\treturn 0;\n\nout_sock_create_autojoin:\n", "C4 igmp6_proc ok"),
+        # in igmp6_init()
+        ("\tmld_wq = create_workqueue(\"mld\");\n", "C4 igmp6_pernet ok"),
+        ("\treturn err;\n}\n\nint __init igmp6_late_init(void)\n", "C4 igmp6_wq ok"),
+    ]
+    for anchor, name in marks:
+        if src.count(anchor) != 1:
+            raise SystemExit(f"igmp6 anchor not unique: {name} ({src.count(anchor)})")
+        src = src.replace(anchor, f'\tpr_info("{name}\\n");\n' + anchor, 1)
+    print(f"igmp6: {len(marks)} markers")
+    p.write_text(src)
+
+
+def patch_watchdog_kconfig() -> None:
+    """Allow the MTK watchdog driver to be built for arm64.
+
+    drivers/watchdog/Kconfig gates MEDIATEK_WATCHDOG on ARCH_MEDIATEK, which is
+    32-bit only, so the driver never gets built for this board even though the
+    DT (LK's copy) has a "mediatek,mt6589-wdt" node.  Without it nothing
+    extends or disables the watchdog LK armed before jumping to the kernel, and
+    the board resets a couple of seconds into every boot.
+    """
+    p = ROOT / "drivers/watchdog/Kconfig"
+    src = p.read_text()
+    old = ('config MEDIATEK_WATCHDOG\n'
+           '\ttristate "Mediatek SoCs watchdog support"\n'
+           '\tdepends on ARCH_MEDIATEK || COMPILE_TEST\n')
+    new = ('config MEDIATEK_WATCHDOG\n'
+           '\ttristate "Mediatek SoCs watchdog support"\n'
+           '\tdepends on ARCH_MEDIATEK || ARM64 || COMPILE_TEST\n')
+    if src.count(old) != 1:
+        raise SystemExit(f"MEDIATEK_WATCHDOG Kconfig anchor not found ({src.count(old)})")
+    p.write_text(src.replace(old, new, 1))
+    print("watchdog: MEDIATEK_WATCHDOG allowed on arm64")
+
+
 if __name__ == "__main__":
     patch_pmu()
     patch_kernel_init()
     patch_inet6()
+    patch_igmp6()
+    patch_watchdog_kconfig()
     print("all patches applied")

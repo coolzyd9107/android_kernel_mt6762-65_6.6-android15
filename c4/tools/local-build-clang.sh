@@ -15,6 +15,7 @@ set -euo pipefail
 
 TAG=${1:-clang}
 WANT_MODULES=${2:-}
+EXTRA_CFG=${3:-}
 K=$HOME/ack-6.6
 OUT=$K/out_llvm
 REPO=/mnt/d/C4_Work/android_kernel_mt6762-65_6.6-android15
@@ -58,8 +59,24 @@ scripts/config --file out_llvm/.config -d LOCALVERSION_AUTO
 scripts/config --file out_llvm/.config \
     --set-str LOCALVERSION "-android15-8-g${KERNEL_SHA}-4k-c4$TAG"
 scripts/config --file out_llvm/.config -d RANDOMIZE_BASE
+# gki_defconfig has no hung-task detector, and the hang we are chasing is a
+# sleeping task (no softlockup fires), so enable it with a short timeout; the
+# report prints the blocked task's stack, which names the function.
+scripts/config --file out_llvm/.config -e DETECT_HUNG_TASK
+scripts/config --file out_llvm/.config --set-val DEFAULT_HUNG_TASK_TIMEOUT 10
+scripts/config --file out_llvm/.config -e DETECT_HUNG_TASK_BLOCKER
+# LK arms the hardware watchdog before jumping to the kernel; without the MTK
+# driver nothing extends or disables it and the board resets a few seconds in.
+# The driver is gated on ARCH_MEDIATEK (32-bit) in Kconfig, so patch-tree.py
+# relaxes that and we enable it here.
+scripts/config --file out_llvm/.config -e MEDIATEK_WATCHDOG
+if [ -n "$EXTRA_CFG" ]; then
+    # shellcheck disable=SC2086
+    scripts/config --file out_llvm/.config $EXTRA_CFG
+    echo "extra config: $EXTRA_CFG"
+fi
 make O=out_llvm ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig >/dev/null
-grep -E '^CONFIG_(CC_IS_CLANG|CFI_CLANG|LTO|MODVERSIONS|RANDOMIZE_BASE|LOCALVERSION)=' out_llvm/.config
+grep -E '^CONFIG_(CC_IS_CLANG|CFI_CLANG|LTO|MODVERSIONS|RANDOMIZE_BASE|DETECT_HUNG_TASK|DEFAULT_HUNG_TASK_TIMEOUT|LOCALVERSION)=' out_llvm/.config
 
 echo
 echo "== build"
