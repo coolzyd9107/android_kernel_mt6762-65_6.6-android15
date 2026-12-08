@@ -309,6 +309,29 @@ jobs:
           PY
           grep -n "C4 " init/main.c
 
+          # initcall_debug prints at KERN_DEBUG, which the ramoops console
+          # backend filters out (console_loglevel is 7 and ignore_loglevel is an
+          # early_param, so bootconfig cannot raise it).  Print at KERN_INFO so
+          # the trace reaches pstore and names the initcall that never returns.
+          python3 - <<'PY'
+          import pathlib
+
+          path = pathlib.Path("init/main.c")
+          src = path.read_text()
+          for old, new in (
+              ('printk(KERN_DEBUG "calling  %pS',
+               'printk(KERN_INFO "calling  %pS'),
+              ('printk(KERN_DEBUG "initcall %pS returned',
+               'printk(KERN_INFO "initcall %pS returned'),
+          ):
+              if src.count(old) != 1:
+                  raise SystemExit(f"anchor not unique: {old!r}")
+              src = src.replace(old, new, 1)
+          path.write_text(src)
+          print("initcall trace now prints at KERN_INFO")
+          PY
+          grep -n 'KERN_INFO "calling\|KERN_INFO "initcall' init/main.c
+
       - name: Configure official GKI kernel
         working-directory: ${{ runner.temp }}/ack
         run: |
