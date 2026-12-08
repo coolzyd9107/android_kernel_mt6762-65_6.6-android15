@@ -119,16 +119,28 @@ def patch_props(entries, props):
 def build_bootconfig(text: str) -> bytes:
     """Build an Android/Linux bootconfig trailer.
 
-    The kernel (``setup_boot_config``) scans the end of the initrd for the
-    ``#BOOTCONFIG`` magic, reads the size + checksum in front of it, cuts that
-    data off the initrd and applies the keys as extra kernel parameters.  This
-    is how parameters get in when the bootloader owns the command line (the C4
-    LK builds its own cmdline and ignores the boot header one).
+    The kernel (``get_boot_config_from_initrd`` in init/main.c) looks at the end
+    of the initrd for the ``#BOOTCONFIG`` magic, reads the two u32 in front of
+    it as **size first, checksum second**, takes ``size`` bytes before them as
+    the data, verifies the byte sum and then cuts it off the initrd.  Layout:
+
+        [body][size u32][checksum u32]["#BOOTCONFIG\\n"]
+
+    The body is bootconfig syntax, i.e. **one key per line** (``key = value``
+    or a bare ``key``), not a space separated kernel command line - a single
+    line with spaces is rejected with "Invalid keyword at 0".
     """
-    body = text.encode()
-    if not body.endswith(b"\n"):
-        body += b"\n"
-    return body + struct.pack("<II", sum(body) & 0xFFFFFFFF, len(body)) + b"#BOOTCONFIG\n"
+    lines = []
+    for token in text.split():
+        if ":" in token or ";" in token or "," in token:
+            raise ValueError(f"not a bootconfig key: {token!r}")
+        if "=" in token:
+            key, value = token.split("=", 1)
+            lines.append(f"{key} = {value}")
+        else:
+            lines.append(token)
+    body = ("\n".join(lines) + "\n").encode()
+    return body + struct.pack("<II", len(body), sum(body) & 0xFFFFFFFF) + b"#BOOTCONFIG\n"
 
 
 def patch_ramdisk(ramdisk: bytes, stage1: str = None, keep_modules: bool = False,
