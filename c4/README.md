@@ -235,17 +235,20 @@ Still open, in the order they block a working device:
    driver currently powers the panel with the generic DCS sequence
    (0x11 -> 0x29) plus the reset pulse and takes timings from DT; if the panel
    stays dark, drop the vendor table into `c4_panel_send_seq()`.
-3. **Userspace glue / HALs.**  Everything Android needs already ships in the
-   stock vendor image (`android.hardware.lights-service.mediatek`,
-   `android.hardware.vibrator-service.mediatek`,
-   `android.hardware.sensors@2.0-service.multihal-mediatek`,
-   `android.hardware.graphics.composer@2.1-service`), so no new HAL binaries are
-   needed — but the MTK HALs talk to MTK kernel interfaces
-   (`/sys/class/timed_output/vibrator`, `/sys/class/leds/lcd-backlight`,
-   MTK sensor class).  `c4_vibrator.ko` and `c4_lcd_led.ko` provide the first
-   two; the sensors HAL expects MTK's `hwmon`/sensor-hub nodes, so either add
-   that interface to `msa311` (BF61 solved it with its own HAL,
-   `sensors_mt6765_iio.c`) or reuse the BF61 HAL.
+3. **Userspace glue / HALs.**  All the HAL binaries Android needs already ship
+   in the stock vendor image, so nothing has to be written from scratch — the
+   question is which kernel interface each one opens.  Checked against the
+   stock binaries:
+
+   | HAL (stock vendor) | opens | status |
+   | --- | --- | --- |
+   | `android.hardware.vibrator-service.mediatek` | `/sys/class/timed_output/vibrator/enable` | provided by `c4_vibrator.ko` |
+   | `android.hardware.lights-service.mediatek` | `/sys/class/leds/lcd-backlight/brightness` | provided by `c4_lcd_led.ko` |
+   | `android.hardware.sensors@2.X-subhal-mediatek.so` | `/dev/m_acc_misc`, `/dev/m_gyro_misc`, ... (MTK sensor misc nodes) | **not** provided by an IIO driver: either write a compat node for MTK's ioctl, or reuse the BF61 IIO HAL (`sensors_mt6765_iio.c`) and drop the MTK subhal |
+   | `android.hardware.graphics.composer@2.1-service` | DRM (`/dev/dri/card0`) | blocked on the display DT work above |
+
+   So the two "trivial" HAL paths are already covered by the board modules; the
+   sensor stack needs a decision (MTK compat shim vs. BF61-style IIO HAL).
 4. **Connectivity**: the 6.6 tree builds `connadp` but not `connfem`,
    `fmradio_drv_mt6631`, `gps_drv`, `met`, `fpsgo`, `trace_mmstat`.  The stock
    vendor rc files still insmod some of those names; expect harmless `insmod`
