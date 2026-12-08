@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * KeenPlus C4 - OTM1282B 1280x720 MIPI-DSI panel
+ * KeenPlus C4 - OTM1282B 720x1280 MIPI-DSI panel
  *
  * The C4 stock kernel identifies the panel as "otm1282b_hd720_jd4p7"
- * (a Himax OTM1282B controller on a 4.7" 1280x720 panel, 2 or 4 DSI lanes).
+ * (a Himax OTM1282B controller on a 4.7" 720x1280 panel, 4 DSI lanes; the
+ * dtbo's tpd-resolution = <0x2d0 0x500> confirms 720x1280).
  * The vendor kernel keeps the full LCM init table in .rodata; this driver
  * instead uses the DCS power sequence that the panel's OTP accepts (the same
  * approach the BF61 board driver uses) and takes all timings from the device
@@ -18,11 +19,11 @@
  *       vio18-supply = <&mt_pmic_vio18_ldo_reg>;
  *       vddi-supply = <&mt_pmic_vsim1_ldo_reg>;
  *       panel-timing {
- *           clock-frequency = <62470>;
- *           hactive = <1280>; vactive = <720>;
+ *           clock-frequency = <64150>;
+ *           hactive = <720>; vactive = <1280>;
  *           hfront-porch = <40>;  hback-porch = <40>;  hsync-len = <10>;
  *           vfront-porch = <20>;  vback-porch = <18>;  vsync-len = <2>;
- *           width-mm = <104>;     height-mm = <58>;
+ *           width-mm = <58>;      height-mm = <103>;
  *       };
  *   };
  *
@@ -37,6 +38,7 @@
 #include <linux/regulator/consumer.h>
 
 #include <video/mipi_display.h>
+#include <video/of_display_timing.h>
 #include <video/videomode.h>
 
 #include <drm/drm_mipi_dsi.h>
@@ -168,6 +170,7 @@ static int c4_panel_get_modes(struct drm_panel *panel,
 	struct videomode vm;
 	struct device_node *np = ctx->dsi->dev.of_node;
 	struct display_timing timing;
+	u32 width_mm = 58, height_mm = 103;
 	bool have_timing = false;
 
 	if (np && !of_get_display_timing(np, "panel-timing", &timing)) {
@@ -183,10 +186,12 @@ static int c4_panel_get_modes(struct drm_panel *panel,
 		vm.vback_porch = C4_VBP;
 		vm.vsync_len = C4_VSA;
 		vm.pixelclock = (unsigned long)C4_CLOCK_KHZ * 1000UL;
-		vm.width_mm = 58;
-		vm.height_mm = 103;
 		vm.flags = DISPLAY_FLAGS_HSYNC_LOW | DISPLAY_FLAGS_VSYNC_LOW |
 			   DISPLAY_FLAGS_DE_HIGH | DISPLAY_FLAGS_PIXDATA_POSEDGE;
+	}
+	if (np) {
+		of_property_read_u32(np, "width-mm", &width_mm);
+		of_property_read_u32(np, "height-mm", &height_mm);
 	}
 
 	mode = drm_mode_create(connector->dev);
@@ -195,11 +200,13 @@ static int c4_panel_get_modes(struct drm_panel *panel,
 
 	drm_display_mode_from_videomode(&vm, mode);
 	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
+	mode->width_mm = width_mm;
+	mode->height_mm = height_mm;
 	drm_mode_set_name(mode);
 	drm_mode_probed_add(connector, mode);
 
-	connector->display_info.width_mm = vm.width_mm;
-	connector->display_info.height_mm = vm.height_mm;
+	connector->display_info.width_mm = width_mm;
+	connector->display_info.height_mm = height_mm;
 
 	dev_info(&ctx->dsi->dev, "panel mode %dx%d@%d kHz%s\n",
 		 mode->hdisplay, mode->vdisplay, mode->clock,

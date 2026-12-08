@@ -24,7 +24,6 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
-#include <linux/unaligned.h>
 
 #define CST3XX_MAX_POINTS	5
 #define CST3XX_REPORT_LEN	28
@@ -59,9 +58,8 @@ static int c4_ts_read(struct c4_ts *ts, u16 reg, u8 *val, u16 len)
 
 static int c4_ts_write_cmd(struct c4_ts *ts, u32 cmd)
 {
-	u8 buf[3];
+	u8 buf[3] = { cmd & 0xff, (cmd >> 8) & 0xff, (cmd >> 16) & 0xff };
 
-	put_unaligned_le24(cmd, buf);
 	return i2c_master_send(ts->client, buf, 3) == 3 ? 0 : -EIO;
 }
 

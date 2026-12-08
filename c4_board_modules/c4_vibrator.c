@@ -80,7 +80,7 @@ static ssize_t enable_show(struct device *dev, struct device_attribute *attr,
 	unsigned long remaining = 0;
 
 	if (c4_vib && c4_vib->enabled)
-		remaining = jiffies_to_msecs(c4_vib->off_work.work.timer.expires -
+		remaining = jiffies_to_msecs(c4_vib->off_work.timer.expires -
 					     jiffies);
 	return sysfs_emit(buf, "%lu\n", remaining);
 }
@@ -154,7 +154,7 @@ static int c4_vibrator_probe(struct platform_device *pdev)
 	return 0;
 }
 
-static void c4_vibrator_remove(struct platform_device *pdev)
+static int c4_vibrator_remove(struct platform_device *pdev)
 {
 	struct c4_vibrator *vib = platform_get_drvdata(pdev);
 
@@ -166,6 +166,7 @@ static void c4_vibrator_remove(struct platform_device *pdev)
 	device_destroy(vib->cls, MKDEV(0, 0));
 	class_destroy(vib->cls);
 	c4_vib = NULL;
+	return 0;
 }
 
 static const struct of_device_id c4_vibrator_of_match[] = {

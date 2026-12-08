@@ -198,8 +198,10 @@ Working now (verified against the stock images in this session):
   (`selftest_stage.py`).
 * `super.img` vendor extraction is byte-identical to the stock partition.
 * board drivers written (`c4_board_modules/`): OTM1282B panel, CST3xx touch,
-  PMIC vibrator, LED backlight bridge, MSA311 accelerometer.  They compile in
-  the workflow; none has run on hardware yet.
+  PMIC vibrator, LED backlight bridge, MSA311 accelerometer.  All five compile
+  clean against ACK `android15-6.6` (`make O=out M=c4_board_modules ... modules`,
+  11 objects, no errors or warnings) and the workflow builds them with the DDK
+  clang; none has run on hardware yet.
 * board DT overlay: `c4/dts/apply_overlay.py` merges the touch (i2c0 @ 0x5d,
   reset GPIO174, EINT GPIO0, VLDO28) and accelerometer (i2c2 @ 0x62) nodes into
   the stock FDT and `patch_boot.py --dtb` puts the merged FDT back into the

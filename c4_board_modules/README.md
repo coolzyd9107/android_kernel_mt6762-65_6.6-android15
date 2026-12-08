@@ -43,5 +43,18 @@ make -C $KDIR M=$PWD \
   board wiring is known.  Without it the timed_output node still appears, so
   Android's vibrator HAL does not hang.
 
-None of these drivers has been run on hardware yet; the first CI build of this
-branch compiles them against the GKI 6.6 tree.
+None of these drivers has been run on hardware yet.  All five compile clean
+against `kernel/common` `android15-6.6`:
+
+```bash
+git clone --depth=1 -b android15-6.6 \
+  https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common ~/ack-6.6
+make -C ~/ack-6.6 O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+make -C ~/ack-6.6 O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules_prepare
+make -C ~/ack-6.6 O=out M=$PWD ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+     KBUILD_MODPOST_WARN=1 modules
+```
+
+(`KBUILD_MODPOST_WARN=1` is only needed for this standalone check: without a
+built vmlinux there is no `Module.symvers`.  The CI builds them against the
+real KDIR, where modpost runs for real.)

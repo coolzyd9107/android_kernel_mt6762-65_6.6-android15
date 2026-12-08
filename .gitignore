@@ -12,3 +12,7 @@ modules.order
 *.img
 *.gz
 __pycache__/
+Module.symvers
+*.mod
+Module.symvers.cmd
+
