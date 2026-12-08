@@ -96,7 +96,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libelf-dev libssl-dev \
             build-essential cpio rsync kmod xz-utils zstd openssl \
-            dwarves python3 ccache zip
+            dwarves python3 ccache zip e2fsprogs
           sudo apt-get install -y --no-install-recommends libtinfo5 || true
           pahole --version
           gcc --version | head -n1
@@ -354,6 +354,7 @@ jobs:
           BASE="https://github.com/Chanyouhi/BF61-Linux6.6-Android17-ROM/releases/download/${BF61_RELEASE}"
           curl -fL --retry 3 -o "$RUNNER_TEMP/boot_a.stock.img" "$BASE/boot_a.img"
           curl -fL --retry 3 -o "$RUNNER_TEMP/vendor_boot.stock.img" "$BASE/vendor_boot_a.img"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/vendor_a.stock.img" "$BASE/vendor_a.img"
 
           python3 bf61/patch_boot.py \
             "$RUNNER_TEMP/boot_a.stock.img" \
@@ -364,7 +365,11 @@ jobs:
             dist/stages/stage1/lib/modules \
             dist/stages/stage1/modules.load.stage1 \
             dist/vendor_boot_a.img
-          ls -lh dist/boot_a.img dist/vendor_boot_a.img
+          bash bf61/patch_vendor_ext4.sh \
+            "$RUNNER_TEMP/vendor_a.stock.img" \
+            dist/stages/stage2 \
+            dist/vendor_a.img
+          ls -lh dist/boot_a.img dist/vendor_boot_a.img dist/vendor_a.img
 
       - name: Compare KMI with official GKI Module.symvers
         id: kmi
@@ -487,6 +492,7 @@ jobs:
             echo "| Modules bundle | \`${{ steps.package.outputs.bundle }}.tar.gz\` |"
             echo "| boot_a.img | \`boot_a.img\` |"
             echo "| vendor_boot_a.img | \`vendor_boot_a.img\` |"
+            echo "| vendor_a.img | \`vendor_a.img\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Image.gz
@@ -531,6 +537,15 @@ jobs:
         with:
           name: ${{ steps.package.outputs.name }}-vendor_boot
           path: dist/vendor_boot_a.img
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload BF61 vendor_a.img
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-vendor
+          path: dist/vendor_a.img
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
@@ -584,12 +599,12 @@ jobs:
           BUNDLE="${{ steps.package.outputs.bundle }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/Image.gz dist/boot_a.img \
-              dist/vendor_boot_a.img "dist/${PKG}-AK3.zip" \
+              dist/vendor_boot_a.img dist/vendor_a.img "dist/${PKG}-AK3.zip" \
               "dist/${BUNDLE}.tar.gz" dist/stage1-modules.tar.gz \
               dist/stage2-modules.tar.gz --clobber
           else
             gh release create "$TAG" dist/Image.gz dist/boot_a.img \
-              dist/vendor_boot_a.img "dist/${PKG}-AK3.zip" \
+              dist/vendor_boot_a.img dist/vendor_a.img "dist/${PKG}-AK3.zip" \
               "dist/${BUNDLE}.tar.gz" dist/stage1-modules.tar.gz \
               dist/stage2-modules.tar.gz \
               --title "$TAG" --generate-notes

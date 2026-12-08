@@ -20,6 +20,7 @@ This branch builds the BF61 fastboot images from the same kernel tree as
 ```
 fastboot flash boot_a        boot_a.img
 fastboot flash vendor_boot_a vendor_boot_a.img
+fastboot flash vendor_a      vendor_a.img
 fastboot reboot
 ```
 
@@ -27,18 +28,8 @@ fastboot reboot
 
 ## Stage-2 modules
 
-The stock `vendor_a.img` still contains the old stage-2 `.ko`.  After the
-device boots with the new kernel, install the 18 stage-2 modules:
-
-```
-adb root
-adb remount
-adb push stage2/lib/modules/*.ko /vendor/lib/modules/
-adb push stage2/lib/modules/modules.load /vendor/lib/modules/modules.load
-adb push stage2/lib/modules/modules.dep  /vendor/lib/modules/modules.dep
-adb reboot
-```
+`vendor_a.img` already has the 18 stage-2 modules, `modules.load` and the
+generated `modules.dep`, so the fastboot flash above is enough.
 
 `wlan_6765_axi` / `wmt_wifi_chrdev` replace the stock
-`wlan_drv_gen4m` / `wmt_chrdev_wifi` names; the generated `modules.dep`
-already uses the new names.
+`wlan_drv_gen4m` / `wmt_chrdev_wifi` names; the old files are removed.
