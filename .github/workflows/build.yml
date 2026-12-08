@@ -332,6 +332,47 @@ jobs:
           PY
           grep -n 'KERN_INFO "calling\|KERN_INFO "initcall' init/main.c
 
+          # The initcall trace pins the hang inside inet6_init(): "calling
+          # inet6_init" is the last line and there is no "returned".  Mark each
+          # step of that function so the log names the call that blocks.
+          python3 - <<'PY'
+          import pathlib
+
+          path = pathlib.Path("net/ipv6/af_inet6.c")
+          src = path.read_text()
+          steps = [
+              ("register_pernet_subsys(&inet6_net_ops)", "pernet"),
+              ("ip6_mr_init()", "ip6_mr"),
+              ("icmpv6_init()", "icmpv6"),
+              ("ndisc_init()", "ndisc"),
+              ("igmp6_init()", "igmp6"),
+              ("ipv6_netfilter_init()", "netfilter"),
+              ("ip6_route_init()", "ip6_route"),
+              ("ndisc_late_init()", "ndisc_late"),
+              ("ip6_flowlabel_init()", "flowlabel"),
+              ("ipv6_anycast_init()", "anycast"),
+              ("addrconf_init()", "addrconf"),
+              ("ipv6_exthdrs_init()", "exthdrs"),
+              ("ipv6_frag_init()", "frag"),
+              ("udpv6_init()", "udpv6"),
+              ("tcpv6_init()", "tcpv6"),
+              ("ipv6_packet_init()", "packet"),
+              ("pingv6_init()", "pingv6"),
+              ("igmp6_late_init()", "igmp6_late"),
+              ("ipv6_sysctl_register()", "sysctl"),
+          ]
+          for call, name in steps:
+              anchor = f"\terr = {call};\n"
+              if src.count(anchor) != 1:
+                  raise SystemExit(f"inet6 anchor not unique: {call} ({src.count(anchor)})")
+              src = src.replace(
+                  anchor,
+                  anchor + f"\tpr_info(\"C4 inet6_{name} ok\\n\");\n", 1)
+          path.write_text(src)
+          print(f"instrumented {len(steps)} steps of inet6_init()")
+          PY
+          grep -n "C4 inet6_" net/ipv6/af_inet6.c | head -25
+
       - name: Configure official GKI kernel
         working-directory: ${{ runner.temp }}/ack
         run: |
