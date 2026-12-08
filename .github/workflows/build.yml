@@ -244,7 +244,8 @@ jobs:
           # neither disabling the /pmu DT node nor nmi_watchdog=0 changes that.
           # Turning CONFIG_ARM_PMUV3 off fixes the boot but drops exported
           # symbols and trips the KMI check, so keep the config (and the whole
-          # symbol table) intact and make the initcall a no-op instead.
+          # symbol table) intact and make the initcall a no-op instead.  The
+          # "(void)&armv8_pmu_driver" keeps -Werror=unused-variable happy.
           python3 - <<'PY'
           import pathlib
           import re
@@ -255,7 +256,10 @@ jobs:
               r"static int __init armv8_pmu_driver_init\(void\)\n\{.*?\n\}\n",
               "static int __init armv8_pmu_driver_init(void)\n"
               "{\n"
-              "\t/* C4 bring-up: this board hangs in the PMU init. */\n"
+              "\t/* C4 bring-up: this board hangs in the PMU init, keep the\n"
+              "\t * registration and the lockup-detector retry out of the\n"
+              "\t * boot path. */\n"
+              "\t(void)&armv8_pmu_driver;\n"
               "\treturn -ENODEV;\n"
               "}\n",
               src, count=1, flags=re.S)
@@ -264,7 +268,7 @@ jobs:
           path.write_text(patched)
           print("patched armv8_pmu_driver_init to a no-op")
           PY
-          grep -n -A5 "static int __init armv8_pmu_driver_init" drivers/perf/arm_pmuv3.c
+          grep -n -A7 "static int __init armv8_pmu_driver_init" drivers/perf/arm_pmuv3.c
 
       - name: Configure official GKI kernel
         working-directory: ${{ runner.temp }}/ack
