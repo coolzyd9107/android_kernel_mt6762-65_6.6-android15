@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * KeenPlus C4 - device tree overlay for the 6.6 board drivers
+ *
+ * The stock 4.19 board DT mixes mainline-style SoC nodes (pinctrl, clocks,
+ * pwrap, scpsys, auxadc, mmc) with MediaTek vendor-style ones.  The 6.6
+ * out-of-tree modules in this repository are mainline-style drivers, so the
+ * few nodes the board drivers need are re-described here and merged into the
+ * stock dtb with dtc + fdtoverlay (see apply_overlay.sh).
+ *
+ * Facts taken from the stock firmware:
+ *   - the touch panel is on i2c0 at 0x5d (dtbo fragment@23, cap_touch@5d)
+ *   - TP_RST is GPIO174 (dtbo fragment@55, rstoutput* pinmux = 0xae00)
+ *   - TP_EINT is GPIO0    (dtbo fragment@55, eint* pinmux = 0x00)
+ *   - vtouch is fed from PMIC VLDO28 (vtouch-supply)
+ *   - the panel is 720x1280 portrait (dtbo tpd-resolution = <0x2d0 0x500>)
+ *   - the accelerometer sits on i2c2 (dtbo fragment@24, gsensor@68)
+ *
+ * The stock DT already has vibrator@0 with compatible = "mediatek,vibrator"
+ * (dtbo fragment@1), which c4_vibrator.ko binds to, so it is not repeated.
+ *
+ * Display: the stock DT describes the vendor display stack (dispsys, dsi0,
+ * disp_ovl0 ...), which the mainline-style mediatek-drm module cannot bind to.
+ * The panel node below is written against panel-otm1282b.ko and becomes useful
+ * once the mmsys/dsi nodes are converted to the mainline bindings; it is kept
+ * here so the driver side is ready.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		target-path = "/i2c0@11007000";
+
+		__overlay__ {
+			/* mainline i2c-mt65xx binding (the stock node says "mediatek,i2c") */
+			compatible = "mediatek,mt6577-i2c";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			touchscreen@5d {
+				compatible = "hynitron,cst3xx";
+				reg = <0x5d>;
+				status = "okay";
+
+				interrupt-parent = <&pio>;
+				/* GPIO0, IRQ_TYPE_EDGE_FALLING */
+				interrupts = <0 2>;
+				/* GPIO174, GPIO_ACTIVE_LOW */
+				reset-gpios = <&pio 174 1>;
+				vdd-supply = <&mt_pmic_vldo28_ldo_reg>;
+
+				touchscreen-size-x = <720>;
+				touchscreen-size-y = <1280>;
+				/* keep the configuration the bootloader loaded */
+				hynitron,reset-on-probe;
+			};
+		};
+	};
+
+	fragment@1 {
+		target-path = "/i2c2@11009000";
+
+		__overlay__ {
+			compatible = "mediatek,mt6577-i2c";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* MSA311 answers on 0x62 (SDO low) or 0x63; the stock
+			 * dtbo node says 0x68, which does not match the part. */
+			accelerometer@62 {
+				compatible = "memsensing,msa311";
+				reg = <0x62>;
+				status = "okay";
+				vdd-supply = <&mt_pmic_vldo28_ldo_reg>;
+			};
+		};
+	};
+};

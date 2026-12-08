@@ -14,11 +14,21 @@ c4/
 ├── stage_modules.py          split the build into stage 1 / stage 2
 ├── modules.stage1.list       SoC modules for the boot ramdisk
 ├── modules.stage2.list       SoC modules for /vendor/lib/modules
-├── modules.board.stage1.list board modules for the boot ramdisk (optional)
-├── modules.board.stage2.list board modules for /vendor/lib/modules (optional)
+├── modules.board.stage1.list board modules for the boot ramdisk
+├── modules.board.stage2.list board modules for /vendor/lib/modules
 ├── verify_image.py           post-pack checks (layout, KMI release, vermagic)
+├── dts/
+│   ├── c4-board-overlay.dts  touch on i2c0, accelerometer on i2c2
+│   └── apply_overlay.py      merge the overlay into the stock FDT
 ├── selftest_boot.py          checks the boot packer against the stock image
 └── selftest_stage.py         checks the stage splitter
+
+c4_board_modules/             board drivers (see its own README)
+├── panel-otm1282b.c          OTM1282B 720x1280 panel, DCS brightness
+├── cst3xx_ts.c               Hynitron CST3xx touchscreen (i2c0 @ 0x5d)
+├── c4_lcd_led.c              /sys/class/leds/lcd-backlight bridge
+├── c4_vibrator.c             PMIC timed_output vibrator
+└── msa311.c                  MSA311 accelerometer (mainline IIO driver)
 ```
 
 ## Device profile (read out of the stock firmware)
@@ -34,10 +44,10 @@ c4/
 | `vendor` ext4 | `/lib/modules` with 11 modules, **275 free blocks (1.1 MiB)** |
 | `vbmeta_a` | AVB struct with `algorithm = NONE` → verification not enforced |
 | `dtbo_a` | dt_table with 1 overlay (33 496 bytes) |
-| Panel | OTM1282B, 1280x720 (HD720), MIPI-DSI — built into the 4.19 kernel |
-| Touch | Hynitron CST3xx over I2C — built into the 4.19 kernel |
-| Accelerometer | MSA311 (I2C) |
-| Haptic | GT9764AF / GT9772AF (I2C) |
+| Panel | OTM1282B (`otm1282b_hd720_jd4p7`), 720x1280 portrait, 4.7", MIPI-DSI — built into the 4.19 kernel |
+| Touch | Hynitron CST3xx on i2c0 @ 0x5d (TP_RST GPIO174, EINT GPIO0, VLDO28) — built into the 4.19 kernel |
+| Accelerometer | MSA311 on i2c2 (the dtbo says 0x68, the part answers on 0x62/0x63) |
+| Haptic | PMIC regulator vibrator (`vibrator@0`, `vib_timer = 25`); the GT9764/GT9772 strings in the kernel are other board variants |
 
 The C4 is therefore *not* a GKI 2.0 device in stock form: it has no
 `vendor_boot`, the kernel carries its own ramdisk and dtb, and every module
@@ -187,39 +197,53 @@ Working now (verified against the stock images in this session):
 * stage split for the 40 SoC modules with the C4 connectivty renames
   (`selftest_stage.py`).
 * `super.img` vendor extraction is byte-identical to the stock partition.
+* board drivers written (`c4_board_modules/`): OTM1282B panel, CST3xx touch,
+  PMIC vibrator, LED backlight bridge, MSA311 accelerometer.  They compile in
+  the workflow; none has run on hardware yet.
+* board DT overlay: `c4/dts/apply_overlay.py` merges the touch (i2c0 @ 0x5d,
+  reset GPIO174, EINT GPIO0, VLDO28) and accelerometer (i2c2 @ 0x62) nodes into
+  the stock FDT and `patch_boot.py --dtb` puts the merged FDT back into the
+  boot image (verified: 106 494 -> 106 971 bytes, both nodes decompile out of
+  the repacked image).
 
-Still open, in the order they block a first boot:
+What the stock firmware told us, and how it was used:
 
-1. **Board modules** (`c4_board_modules/`, device repository): panel
-   `panel-otm1282b`, touch `cst3xx_ts`, backlight `c4_lcd_led`, haptic
-   `c4_vibrator`, accelerometer `msa311`.
+* the panel is `otm1282b_hd720_jd4p7` (Himax OTM1282B, 720x1280, 4.7") — the
+  `tpd-resolution = <0x2d0 0x500>` in the dtbo confirms 720x1280;
+* the touch is a Hynitron CST3xx on **i2c0 at 0x5d**, TP_RST = **GPIO174**
+  (`pinmux = 0xae00`), TP_EINT = **GPIO0**, powered from **VLDO28**;
+* the vibrator is the PMIC one (`vibrator@0`, `vib_timer = 25`), not GT9764 —
+  the GT9764/GT9772 strings in the stock kernel belong to other board variants;
+* the accelerometer node is `gsensor@68` on i2c2, but an MSA311 answers on
+  0x62/0x63, so the overlay uses 0x62.
 
-   The stock 4.19 kernel names the panel explicitly —
-   `lanse otm1282b_hd720_jd4p7 boe` with `1280x720` — so it is an OTM1282B
-   controller on a 4.7" JDI HD720 panel.  The LCM driver is compiled into that
-   kernel, so its init sequence has to come either from KeenPlus' GPL source
-   drop or be recovered from the Image (BTF/kallsyms carry the `lcm_drv`
-   symbols and the command tables live in `.rodata`).
-   [`jmpfbmx/MTK_LCM_Collection`](https://github.com/jmpfbmx/MTK_LCM_Collection)
-   has MTK-format LCM drivers as a reference for the structure, but not this
-   panel.
+Still open, in the order they block a working device:
 
-   Touch is a Hynitron CST3xx (`Hynitron_MTK_CST3XX_Driver_V1.2_20190717` in
-   the stock kernel).  Upstream has a clean driver to start from:
-   [`hynitron_cstxxx.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/input/touchscreen/hynitron_cstxxx.c)
-   — port it as a module and take the I2C address / reset / IRQ lines from the
-   stock dtb.  The accelerometer (`msa311`) already exists in the BF61 device
-   repository and can be reused; the GT9764AF/GT9772AF haptic needs a small
-   I2C driver.
-2. **dtb for 6.6**: the stock 106 KiB dt_table is kept as-is.  MTK's vendor
-   drivers keep their own bindings, so it is the best starting point, but the
-   `mt6765` display/clock/regulator nodes may need fixes once the panel driver
-   exists.  Any new board node (panel, touch, haptic) has to be added there —
-   `c4/patch_boot.py --dtb` already accepts a replacement FDT (it is wrapped
-   into the dt_table container automatically).
-3. **Userspace glue**: C4's Android 13 vendor uses MTK HIDL HALs; BF61 needed
-   its own HALs and `.rc` additions (`bf61_hals`, `bf61_vendor`).  The
-   equivalents (`c4_hals`, `c4_vendor`) do not exist yet.
+1. **Display bring-up.**  The stock DT describes MediaTek's *vendor* display
+   stack (`dispsys`, `dsi0`, `disp_ovl0`, `disp_mutex0`, `smi_common` ...),
+   while this repository's `mediatek-drm` module is the **mainline-style**
+   driver (`mediatek,mt6765-mmsys`, `mediatek,mt2701-dsi`, ...).  The nodes
+   therefore have to be re-described with the mainline bindings (mmsys, mutex,
+   ovl/rdma/color/ccorr/gamma/dsi + port/endpoint graph) before the panel can
+   probe.  `panel-otm1282b.ko` is ready for that node
+   (`keplus,c4-otm1282b`, `panel-timing`).
+2. **Vendor init table for the panel.**  The stock 4.19 LCM driver keeps its
+   command table in `.rodata` in a stripped image (no symbols, no `.rela.dyn`,
+   no BTF, no pointer tables), so it could not be extracted statically.  The
+   driver currently powers the panel with the generic DCS sequence
+   (0x11 -> 0x29) plus the reset pulse and takes timings from DT; if the panel
+   stays dark, drop the vendor table into `c4_panel_send_seq()`.
+3. **Userspace glue / HALs.**  Everything Android needs already ships in the
+   stock vendor image (`android.hardware.lights-service.mediatek`,
+   `android.hardware.vibrator-service.mediatek`,
+   `android.hardware.sensors@2.0-service.multihal-mediatek`,
+   `android.hardware.graphics.composer@2.1-service`), so no new HAL binaries are
+   needed — but the MTK HALs talk to MTK kernel interfaces
+   (`/sys/class/timed_output/vibrator`, `/sys/class/leds/lcd-backlight`,
+   MTK sensor class).  `c4_vibrator.ko` and `c4_lcd_led.ko` provide the first
+   two; the sensors HAL expects MTK's `hwmon`/sensor-hub nodes, so either add
+   that interface to `msa311` (BF61 solved it with its own HAL,
+   `sensors_mt6765_iio.c`) or reuse the BF61 HAL.
 4. **Connectivity**: the 6.6 tree builds `connadp` but not `connfem`,
    `fmradio_drv_mt6631`, `gps_drv`, `met`, `fpsgo`, `trace_mmstat`.  The stock
    vendor rc files still insmod some of those names; expect harmless `insmod`
@@ -239,8 +263,18 @@ ramdisk + dtb 都在 boot 里），没有可用的 vendor_boot，模块放在 `s
 
 已完成并针对真实 stock 镜像验证：boot 重打包（内核/ramdisk/模块/dtb/AVB
 尾部都正确、空间够）、vendor 模块替换（`e2fsck` 干净）、40 个 SoC 模块的
-stage 拆分与改名。KMI 与 BF61 完全一致（DDK clang r510928 + gki_defconfig +
+stage 拆分与改名、dtb 叠加（触摸/加速度计节点合并进 stock FDT 再塞回 boot，
+已验证能解出来）。KMI 与 BF61 完全一致（DDK clang r510928 + gki_defconfig +
 CFI/MODVERSIONS + `-android15-8` 版本号），KernelSU LKM 可以继续用。
 
-还差板级驱动（OTM1282B 屏、CST3xx 触摸、GT9764 马达、MSA311、背光）和 HAL，
-以及 6.6 下的 dtb 适配；这些是第一次开机前必须补的部分，见上面英文列表。
+板级驱动已经从原厂镜像里把能挖的信息挖干净并写成模块：屏 OTM1282B
+(720x1280)、触摸 CST3xx（i2c0 0x5d、TP_RST=GPIO174、EINT=GPIO0、VLDO28）、
+PMIC 马达、背光 LED 桥、MSA311。**屏的初始化表**在 stock 内核里被剥成纯
+.rodata（无符号、无重定位、无 BTF），静态分析拿不到，所以驱动先用通用 DCS
+时序 + DT 参数，拿到原厂 GPL 源码后把表填进 `c4_panel_send_seq()` 即可。
+
+显示要真正点亮，还差一步：原厂 DT 是 MTK *vendor* 显示栈（dispsys/dsi0/
+disp_ovl0…），而本仓库的 `mediatek-drm` 是 mainline 风格驱动
+（`mediatek,mt6765-mmsys` / `mediatek,mt2701-dsi`），需要把显示节点按 mainline
+绑定重写（含 port/endpoint 图）。HAL 不用重写，stock vendor 里的 MTK HAL 都在，
+但传感器 HAL 需要 MTK 的 sensor 节点接口（BF61 是自带 HAL 解决的）。

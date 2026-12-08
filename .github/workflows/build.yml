@@ -114,7 +114,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libelf-dev libssl-dev \
             build-essential cpio rsync kmod xz-utils zstd openssl \
-            dwarves python3 ccache zip e2fsprogs
+            dwarves python3 ccache zip e2fsprogs device-tree-compiler
           sudo apt-get install -y --no-install-recommends libtinfo5 || true
           pahole --version
           gcc --version | head -n1
@@ -372,12 +372,17 @@ jobs:
         if: steps.stock.outputs.available == 'true'
         run: |
           set -euo pipefail
+          # Merge the board nodes (touch on i2c0, accelerometer on i2c2) into
+          # the stock FDT before it goes back into the boot image.
+          python3 c4/dts/apply_overlay.py --stock-boot stock/boot_a.img \
+            --out dist/c4-board.dtb
           python3 c4/patch_boot.py \
             --stock stock/boot_a.img \
             --kernel "$RUNNER_TEMP/ack/out/arch/arm64/boot/Image.gz" \
             --stage1 dist/stages/stage1 \
+            --dtb dist/c4-board.dtb \
             --out dist/boot_a.img
-          ls -lh dist/boot_a.img
+          ls -lh dist/c4-board.dtb dist/boot_a.img
 
       - name: Verify C4 boot_a.img
         if: steps.stock.outputs.available == 'true'
