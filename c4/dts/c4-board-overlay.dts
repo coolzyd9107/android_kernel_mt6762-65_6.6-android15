@@ -80,4 +80,19 @@
 			};
 		};
 	};
+
+	fragment@2 {
+		/*
+		 * 6.6 hangs inside armv8_pmu_driver_init: the initcall starts and
+		 * never returns (bootconfig + initcall_debug trace).  Registering
+		 * the PMU driver probes the vendor /pmu node (arm,armv8-pmuv3,
+		 * PPI 7) and the init thread never comes back.  perf is not
+		 * needed for the port, so keep the node away from the driver.
+		 */
+		target-path = "/pmu";
+
+		__overlay__ {
+			status = "disabled";
+		};
+	};
 };
