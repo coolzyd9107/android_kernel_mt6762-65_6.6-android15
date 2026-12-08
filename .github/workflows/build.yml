@@ -234,6 +234,38 @@ jobs:
           #   6.6.143-android15-8-g<sha>-4k
           rm -rf "$RUNNER_TEMP/ack/.git"
 
+      - name: Neutralise the armv8 PMU initcall (C4 bring-up)
+        working-directory: ${{ runner.temp }}/ack
+        run: |
+          set -euo pipefail
+
+          # The board hangs inside armv8_pmu_driver_init(): the initcall starts
+          # and never returns (expdb + bootconfig initcall_debug trace), and
+          # neither disabling the /pmu DT node nor nmi_watchdog=0 changes that.
+          # Turning CONFIG_ARM_PMUV3 off fixes the boot but drops exported
+          # symbols and trips the KMI check, so keep the config (and the whole
+          # symbol table) intact and make the initcall a no-op instead.
+          python3 - <<'PY'
+          import pathlib
+          import re
+
+          path = pathlib.Path("drivers/perf/arm_pmuv3.c")
+          src = path.read_text()
+          patched, count = re.subn(
+              r"static int __init armv8_pmu_driver_init\(void\)\n\{.*?\n\}\n",
+              "static int __init armv8_pmu_driver_init(void)\n"
+              "{\n"
+              "\t/* C4 bring-up: this board hangs in the PMU init. */\n"
+              "\treturn -ENODEV;\n"
+              "}\n",
+              src, count=1, flags=re.S)
+          if count != 1:
+              raise SystemExit("armv8_pmu_driver_init not found")
+          path.write_text(patched)
+          print("patched armv8_pmu_driver_init to a no-op")
+          PY
+          grep -n -A5 "static int __init armv8_pmu_driver_init" drivers/perf/arm_pmuv3.c
+
       - name: Configure official GKI kernel
         working-directory: ${{ runner.temp }}/ack
         run: |
@@ -255,22 +287,6 @@ jobs:
             --set-str LOCALVERSION "-android15-${KMI_GENERATION}-g${KERNEL_SHA}-4k"
 
           make O=out ARCH="$ARCH" LLVM=1 olddefconfig
-
-          # Bring-up switch (C4): the board hangs inside
-          # armv8_pmu_driver_init() - the initcall starts and never returns,
-          # even with the /pmu DT node disabled and nmi_watchdog=0, so the
-          # PMU driver is compiled out for now (drivers/perf/arm_pmuv3.c is
-          # gated by CONFIG_ARM_PMUV3).  perf is not needed for the port and
-          # kernelsu.ko does not use any perf symbol, so this does not touch
-          # the KMI symbol CRCs.  Set C4_DISABLE_PMU=0 to get the regular
-          # image back.
-          if [ "${C4_DISABLE_PMU:-1}" = "1" ]; then
-            scripts/config --file out/.config -d ARM_PMUV3 -d ARM_PMU
-            scripts/config --file out/.config \
-              --set-str LOCALVERSION "-android15-${KMI_GENERATION}-g${KERNEL_SHA}-4k-c4nopmu"
-            make O=out ARCH="$ARCH" LLVM=1 olddefconfig
-            grep -E '^CONFIG_(ARM_PMU|ARM_PMUV3)' out/.config || echo "CONFIG_ARM_PMU/ARM_PMUV3 are off"
-          fi
 
           # Requirements for a KMI/CFI compatible kernel and for the
           # KernelSU LKM (all provided by the official gki_defconfig).
