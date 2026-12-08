@@ -343,10 +343,13 @@ jobs:
           RELEASE="$(cat "$RUNNER_TEMP/kernel-release.txt")"
           REPO_SHA="$(git rev-parse --short=7 HEAD)"
           PKG="mt6765-gki-${RELEASE}-${REPO_SHA}"
-          DEST="dist/$PKG"
+          BUNDLE="mt6765-gki-${RELEASE}-modules"
+          DEST="dist/$BUNDLE"
           mkdir -p "$DEST"
 
-          cp "$RUNNER_TEMP/ack/out/arch/arm64/boot/Image.gz" "$DEST/"
+          # Raw kernel image, uploaded as its own artifact.
+          cp "$RUNNER_TEMP/ack/out/arch/arm64/boot/Image.gz" dist/Image.gz
+
           cp "$RUNNER_TEMP/ack/out/System.map" "$DEST/"
           cp "$RUNNER_TEMP/ack/out/Module.symvers" "$DEST/"
           cp "$RUNNER_TEMP/ack/out/vmlinux.symvers" "$DEST/"
@@ -371,15 +374,16 @@ jobs:
 
           (
             cd "$DEST"
-            sha256sum Image.gz System.map Module.symvers vmlinux.symvers config \
+            sha256sum System.map Module.symvers vmlinux.symvers config \
               gki_defconfig MT6765_SoC.symvers BUILD_INFO.txt KMI_CHECK.txt ./*.ko \
               > SHA256SUMS.txt
           )
-          tar -C dist -czf "dist/${PKG}.tar.gz" "$PKG"
+          tar -C dist -czf "dist/${BUNDLE}.tar.gz" "$BUNDLE"
 
           echo "name=$PKG" >> "$GITHUB_OUTPUT"
           echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
-          ls -lh "dist/${PKG}.tar.gz"
+          echo "bundle=$BUNDLE" >> "$GITHUB_OUTPUT"
+          ls -lh dist/Image.gz "dist/${BUNDLE}.tar.gz"
 
       - name: Build AnyKernel3 zip
         run: |
@@ -403,17 +407,35 @@ jobs:
             echo "| Toolchain | AOSP clang r510928 (DDK image) |"
             echo "| KMI CRC mismatches | ${{ steps.kmi.outputs.mismatch }} |"
             echo "| Modules | $(find dist/modules -maxdepth 1 -name '*.ko' | wc -l) |"
-            echo "| Package | \`${{ steps.package.outputs.name }}.tar.gz\` |"
+            echo "| Image.gz | \`${{ steps.package.outputs.name }}-Image.gz\` |"
             echo "| AnyKernel3 | \`${{ steps.package.outputs.name }}-AK3.zip\` |"
+            echo "| Modules bundle | \`${{ steps.package.outputs.bundle }}.tar.gz\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload artifact
+      - name: Upload Image.gz
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.package.outputs.name }}
-          path: |
-            dist/${{ steps.package.outputs.name }}.tar.gz
-            dist/${{ steps.package.outputs.name }}-AK3.zip
+          name: ${{ steps.package.outputs.name }}-Image.gz
+          path: dist/Image.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload AnyKernel3 zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-AK3
+          path: dist/${{ steps.package.outputs.name }}-AK3.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload modules bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-modules
+          path: dist/${{ steps.package.outputs.bundle }}.tar.gz
+          compression-level: 0
           if-no-files-found: error
           retention-days: 30
 
@@ -445,10 +467,13 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           PKG="${{ steps.package.outputs.name }}"
+          BUNDLE="${{ steps.package.outputs.bundle }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "dist/${PKG}.tar.gz" "dist/${PKG}-AK3.zip" --clobber
+            gh release upload "$TAG" dist/Image.gz \
+              "dist/${PKG}-AK3.zip" "dist/${BUNDLE}.tar.gz" --clobber
           else
-            gh release create "$TAG" "dist/${PKG}.tar.gz" "dist/${PKG}-AK3.zip" \
+            gh release create "$TAG" dist/Image.gz \
+              "dist/${PKG}-AK3.zip" "dist/${BUNDLE}.tar.gz" \
               --title "$TAG" --generate-notes
           fi
 
