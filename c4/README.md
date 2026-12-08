@@ -184,14 +184,31 @@ Still open, in the order they block a first boot:
 
 1. **Board modules** (`c4_board_modules/`, device repository): panel
    `panel-otm1282b`, touch `cst3xx_ts`, backlight `c4_lcd_led`, haptic
-   `c4_vibrator`, accelerometer `msa311`.  The panel driver needs the OTM1282B
-   init sequence; the CST3xx driver needs the Hynitron register set.  Both can
-   be taken from the vendor 4.19 source if it can be obtained, otherwise they
-   have to be written against the hardware.
+   `c4_vibrator`, accelerometer `msa311`.
+
+   The stock 4.19 kernel names the panel explicitly —
+   `lanse otm1282b_hd720_jd4p7 boe` with `1280x720` — so it is an OTM1282B
+   controller on a 4.7" JDI HD720 panel.  The LCM driver is compiled into that
+   kernel, so its init sequence has to come either from KeenPlus' GPL source
+   drop or be recovered from the Image (BTF/kallsyms carry the `lcm_drv`
+   symbols and the command tables live in `.rodata`).
+   [`jmpfbmx/MTK_LCM_Collection`](https://github.com/jmpfbmx/MTK_LCM_Collection)
+   has MTK-format LCM drivers as a reference for the structure, but not this
+   panel.
+
+   Touch is a Hynitron CST3xx (`Hynitron_MTK_CST3XX_Driver_V1.2_20190717` in
+   the stock kernel).  Upstream has a clean driver to start from:
+   [`hynitron_cstxxx.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/input/touchscreen/hynitron_cstxxx.c)
+   — port it as a module and take the I2C address / reset / IRQ lines from the
+   stock dtb.  The accelerometer (`msa311`) already exists in the BF61 device
+   repository and can be reused; the GT9764AF/GT9772AF haptic needs a small
+   I2C driver.
 2. **dtb for 6.6**: the stock 106 KiB dt_table is kept as-is.  MTK's vendor
    drivers keep their own bindings, so it is the best starting point, but the
    `mt6765` display/clock/regulator nodes may need fixes once the panel driver
-   exists.
+   exists.  Any new board node (panel, touch, haptic) has to be added there —
+   `c4/patch_boot.py --dtb` already accepts a replacement FDT (it is wrapped
+   into the dt_table container automatically).
 3. **Userspace glue**: C4's Android 13 vendor uses MTK HIDL HALs; BF61 needed
    its own HALs and `.rc` additions (`bf61_hals`, `bf61_vendor`).  The
    equivalents (`c4_hals`, `c4_vendor`) do not exist yet.
