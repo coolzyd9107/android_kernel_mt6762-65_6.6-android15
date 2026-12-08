@@ -13,6 +13,23 @@ Out-of-tree GKI 2.0 kernel modules for MediaTek MT6765 / MT6762 (Android 15 ACK 
 - **Prebuilt SoC bundle / 预编译开发包**: Download `mt6765-gki-6.6.143-prebuilt-v2.0.1.tar.gz` (`Image.gz` + 40 compiled SoC `.ko` modules + `Module.symvers` + `gki_defconfig`) from [Releases (`v2.0.1`)](https://github.com/Chanyouhi/MT6765-GKI-6.6-Kernel/releases/tag/v2.0.1).
 - **Reference device / 参考设备仓库**: [Chanyouhi/BF61-Linux6.6-Android17-ROM](https://github.com/Chanyouhi/BF61-Linux6.6-Android17-ROM)
 
+## Branches / 分支
+
+`main` builds the SoC modules only.  Device branches add the board packaging on
+top of it and are expected to be checked out on their own:
+
+| Branch | Device | Packaging |
+| --- | --- | --- |
+| `main` | – | SoC modules, `Image.gz`, AK3 |
+| `Famue-BF61` | Famue BF61 (MT6765) | `bf61/`: boot_a, vendor_boot_a, vendor_a (GKI v3/v4 layout) |
+| `KeenPlus-C4` | KeenPlus C4 (MT6762) | `c4/`: boot_a (legacy v2 + ramdisk modules), vendor_a inside super |
+
+KeenPlus C4 notes / C4 说明: the C4 ships a 4.19 kernel with a legacy boot
+image and modules in the vendor partition, so the port moves the boot-critical
+modules into the boot ramdisk and rewrites `vendor_a` — see
+[`c4/README.md`](c4/README.md) for the image layout, the module split, the
+flashing steps and what is still missing.
+
 ## Directory Structure / 目录结构
 
 ```text

@@ -1,0 +1,11 @@
+# KeenPlus C4 - board modules for /vendor/lib/modules (OPTIONAL).
+#
+# Accelerometer and vibrator/haptic, plus any other board peripheral that is
+# only needed once the Android user space is up.  Same rules as
+# modules.board.stage1.list: missing entries are skipped with a warning.
+#
+# Hardware identified from the stock 4.19 kernel:
+#   accelerometer : MSA311 (I2C)
+#   haptic        : GT9764AF / GT9772AF (I2C)
+msa311.ko
+c4_vibrator.ko

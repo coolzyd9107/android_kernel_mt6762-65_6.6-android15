@@ -1,0 +1,15 @@
+# KeenPlus C4 - board modules for the boot ramdisk (OPTIONAL).
+#
+# These are the panel / backlight / touch drivers of the C4 board.  They live
+# in a device repository, not here, and are still to be written (see README,
+# "Board support").  stage_modules.py skips entries that were not built, so
+# the port can be built and booted with the SoC drivers only.
+#
+# Hardware identified from the stock 4.19 kernel and vendor image:
+#   panel : OTM1282B, 1280x720 (HD720), MIPI-DSI
+#   touch : Hynitron CST3xx (I2C)
+#
+# Format: build_name[:install_name]
+c4_lcd_led.ko
+panel-otm1282b.ko
+cst3xx_ts.ko

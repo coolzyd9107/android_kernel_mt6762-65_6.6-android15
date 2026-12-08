@@ -1,0 +1,36 @@
+# KeenPlus C4 - stage 1 modules loaded from the boot ramdisk.
+#
+# First-stage init loads these before /system and /vendor are mounted, so the
+# list only carries what is needed to reach the Android user space: clocks,
+# pinmux, PMIC/regulators, RTC, storage (mtk-sd), console, efuse, USB, display
+# and the I2C/auxadc buses used by the board drivers.
+#
+# Order matters: providers come before their consumers.
+# Format: build_name[:install_name]
+irq-mtk-sysirq.ko
+nvmem-mtk-efuse.ko
+clk-mtk-bf61.ko
+pinctrl-mt6765-bf61.ko
+mtk-pmic-wrap.ko
+mt6397-core.ko
+mt6357-regulator.ko
+rtc-mt6397.ko
+mtk-pmic-keys.ko
+mtk-pm-domains.ko
+mtk_wdt.ko
+mtk-sd.ko
+8250_mtk.ko
+i2c-mt65xx.ko
+mt6577_auxadc.ko
+phy-mtk-tphy.ko
+musb_hdrc.ko
+mediatek_musb.ko
+mtk-cmdq-mailbox.ko
+mtk-mmsys.ko
+mtk-smi.ko
+mtk_iommu.ko
+mtk-mutex.ko
+phy-mtk-mipi-dsi-drv.ko
+pwm-mtk-disp.ko
+pwm_bl.ko
+mediatek-drm.ko

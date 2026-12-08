@@ -1,0 +1,23 @@
+# KeenPlus C4 - stage 2 modules installed into /vendor/lib/modules.
+#
+# The C4 vendor init scripts insmod by property-derived file name, so the
+# connectivity modules keep the stock names:
+#   init.wlan_drv.rc : /vendor/lib/modules/wlan_drv_${ro.vendor.wlan.gen}.ko
+#                      /vendor/lib/modules/${ro.vendor.wlan.chrdev}.ko
+#   init.wmt_drv.rc  : /vendor/lib/modules/wmt_drv.ko
+#   init.bt_drv.rc   : /vendor/lib/modules/bt_drv_${ro.vendor.bt.platform}.ko
+# The kernel repo builds them as wlan_6765_axi.ko / wmt_wifi_chrdev.ko, hence
+# the build_name:install_name form.
+mt6765_spm_gki.ko
+mt6765-cpufreq.ko
+mtk_thermal.ko
+pvrsrvkm.ko
+snd-soc-mt6357.ko
+snd-soc-mt6765-afe.ko
+snd-soc-mt6765-mt6357.ko
+cfg80211.ko
+wmt_drv.ko
+connadp.ko
+wlan_6765_axi.ko:wlan_drv_gen4m.ko
+wmt_wifi_chrdev.ko:wmt_chrdev_wifi.ko
+bt_drv_connac1x.ko

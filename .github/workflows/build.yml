@@ -24,10 +24,24 @@ name: Build GKI 6.6 kernel + modules
 #
 # The 40 out-of-tree MT6765 modules are built with the same LLVM
 # toolchain and the same kernel config, so they are CFI-compatible too.
+#
+# KeenPlus C4 (this branch)
+# -------------------------
+# The C4 is an MT6762/MT6765 "k62v1_64_bsp" board on Android 13 with a 4.19
+# vendor kernel, a MediaTek *legacy* boot image (header v2, kernel + ramdisk
+# + dtb) and modules in the vendor ext4 inside super.  After the normal
+# kernel + SoC module build this workflow additionally:
+#   * splits the modules into the boot-ramdisk (stage 1) and vendor (stage 2)
+#     sets with c4/stage_modules.py,
+#   * repacks the stock boot_a.img with Image.gz and the stage-1 modules
+#     (c4/patch_boot.py),
+#   * rewrites /lib/modules inside the vendor ext4 (c4/patch_vendor.py).
+# KMI handling is unchanged: same DDK clang r510928, same gki_defconfig,
+# same "-android15-8" release string, so kernelsu.ko keeps loading.
 
 on:
   push:
-    branches: [main]
+    branches: [KeenPlus-C4]
     tags: ["v*"]
     paths:
       - "build.sh"
@@ -35,6 +49,7 @@ on:
       - "gki_meta/**"
       - "configs/**"
       - "vendor_headers/**"
+      - "c4/**"
       - ".github/workflows/build.yml"
   workflow_dispatch:
     inputs:
@@ -73,6 +88,13 @@ jobs:
       CCACHE_COMPRESS: "true"
       CCACHE_NOHASHDIR: "true"
       CCACHE_BASEDIR: /home/runner/work
+      # KeenPlus C4 packaging: the stock boot_a.img / vendor_a.img are
+      # downloaded from a release of this repository (see c4/README.md,
+      # "Stock images").  Without them the kernel and module artifacts are
+      # still produced; only the flashable boot/vendor images are skipped.
+      C4_STOCK_REPO: ${{ github.repository }}
+      C4_STOCK_RELEASE: c4-stock-2026.12
+      C4_BOARD_DIR: c4_board_modules
     steps:
       - name: Check out module repository
         uses: actions/checkout@v4
@@ -92,7 +114,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libelf-dev libssl-dev \
             build-essential cpio rsync kmod xz-utils zstd openssl \
-            dwarves python3 ccache zip
+            dwarves python3 ccache zip e2fsprogs
           sudo apt-get install -y --no-install-recommends libtinfo5 || true
           pahole --version
           gcc --version | head -n1
@@ -291,6 +313,82 @@ jobs:
           bash ./build.sh
           ccache -s
 
+      - name: Build C4 board modules (optional)
+        if: hashFiles('c4_board_modules/Makefile') != ''
+        env:
+          KDIR: ${{ runner.temp }}/ack/out
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
+          make -C "$KDIR" M="$GITHUB_WORKSPACE/$C4_BOARD_DIR" \
+            KBUILD_EXTRA_SYMBOLS="$GITHUB_WORKSPACE/dist/modules/MT6765_SoC.symvers" \
+            ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
+            -j"$(nproc)" modules
+          mkdir -p dist/board
+          cp "$GITHUB_WORKSPACE/$C4_BOARD_DIR"/*.ko dist/board/
+          ls -1 dist/board/*.ko
+          ccache -s
+
+      - name: Stage C4 modules
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
+          # Match the stock stripped modules so the boot ramdisk and the
+          # (very tight) vendor ext4 both stay within their free space.
+          for ko in dist/modules/*.ko dist/board/*.ko; do
+            [ -f "$ko" ] || continue
+            llvm-strip -d "$ko" 2>/dev/null || true
+            llvm-objcopy --remove-section .BTF --remove-section .BTF.ext \
+              --remove-section .comment "$ko" 2>/dev/null || true
+          done
+          BOARD_ARGS=()
+          if [ -d dist/board ]; then
+            BOARD_ARGS+=(--board dist/board)
+          fi
+          python3 c4/stage_modules.py --modules dist/modules \
+            ${BOARD_ARGS[@]+"${BOARD_ARGS[@]}"} --out dist/stages
+          tar -C dist/stages/stage1 -czf dist/stage1-modules.tar.gz .
+          tar -C dist/stages/stage2 -czf dist/stage2-modules.tar.gz .
+          ls -lh dist/stage1-modules.tar.gz dist/stage2-modules.tar.gz
+
+      - name: Fetch C4 stock images
+        id: stock
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/${C4_STOCK_REPO}/releases/download/${C4_STOCK_RELEASE}"
+          mkdir -p stock
+          available=true
+          for f in boot_a.img vendor_a.img; do
+            if curl -fsSL --retry 3 -o "stock/$f" "$BASE/$f"; then
+              ls -lh "stock/$f"
+            else
+              echo "::warning::stock $f not available at $BASE"
+              available=false
+            fi
+          done
+          echo "available=$available" >> "$GITHUB_OUTPUT"
+
+      - name: Patch C4 boot_a.img
+        if: steps.stock.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          python3 c4/patch_boot.py \
+            --stock stock/boot_a.img \
+            --kernel "$RUNNER_TEMP/ack/out/arch/arm64/boot/Image.gz" \
+            --stage1 dist/stages/stage1 \
+            --out dist/boot_a.img
+          ls -lh dist/boot_a.img
+
+      - name: Patch C4 vendor_a.img
+        if: steps.stock.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          python3 c4/patch_vendor.py \
+            --vendor stock/vendor_a.img \
+            --stage2 dist/stages/stage2 \
+            --out dist/vendor_a.img
+          ls -lh dist/vendor_a.img
+
       - name: Compare KMI with official GKI Module.symvers
         id: kmi
         run: |
@@ -385,20 +483,16 @@ jobs:
           echo "bundle=$BUNDLE" >> "$GITHUB_OUTPUT"
           ls -lh dist/Image.gz "dist/${BUNDLE}.tar.gz"
 
-      - name: Build AnyKernel3 zip
-        run: |
-          set -euo pipefail
-          git clone --depth=1 https://github.com/coolzyd9107/AnyKernel3.git "$RUNNER_TEMP/ak3"
-          cp anykernel/anykernel.sh "$RUNNER_TEMP/ak3/anykernel.sh"
-          cp "$RUNNER_TEMP/ack/out/arch/arm64/boot/Image.gz" "$RUNNER_TEMP/ak3/Image.gz"
-          PKG="${{ steps.package.outputs.name }}"
-          (cd "$RUNNER_TEMP/ak3" && zip -r9 "$GITHUB_WORKSPACE/dist/${PKG}-AK3.zip" . -x '.git/*')
-          ls -lh "dist/${PKG}-AK3.zip"
+      # No AnyKernel3 package on this branch: a C4 install has to replace the
+      # kernel *and* the modules that live in the boot ramdisk and in the
+      # vendor ext4, which is exactly what boot_a.img / vendor_a.img carry.
+      # An AK3 zip only rewrites the boot ramdisk and would leave the vendor
+      # modules mismatched against the new kernel.
 
       - name: Write job summary
         run: |
           {
-            echo "### MT6765 GKI 6.6 build"
+            echo "### MT6765 GKI 6.6 build (KeenPlus C4)"
             echo ""
             echo "| Item | Value |"
             echo "| --- | --- |"
@@ -406,10 +500,17 @@ jobs:
             echo "| Kernel release | \`$(cat "$RUNNER_TEMP/kernel-release.txt")\` |"
             echo "| Toolchain | AOSP clang r510928 (DDK image) |"
             echo "| KMI CRC mismatches | ${{ steps.kmi.outputs.mismatch }} |"
-            echo "| Modules | $(find dist/modules -maxdepth 1 -name '*.ko' | wc -l) |"
+            echo "| SoC modules | $(find dist/modules -maxdepth 1 -name '*.ko' | wc -l) |"
+            echo "| Board modules | $(find dist/board -maxdepth 1 -name '*.ko' 2>/dev/null | wc -l) |"
+            echo "| Stage 1 (boot ramdisk) | $(find dist/stages/stage1/lib/modules -name '*.ko' 2>/dev/null | wc -l) |"
+            echo "| Stage 2 (vendor) | $(find dist/stages/stage2/lib/modules -name '*.ko' 2>/dev/null | wc -l) |"
             echo "| Image.gz | \`${{ steps.package.outputs.name }}-Image.gz\` |"
-            echo "| AnyKernel3 | \`${{ steps.package.outputs.name }}-AK3.zip\` |"
             echo "| Modules bundle | \`${{ steps.package.outputs.bundle }}.tar.gz\` |"
+            echo "| Stock images found | ${{ steps.stock.outputs.available }} |"
+            if [ -f dist/boot_a.img ]; then
+              echo "| boot_a.img | \`${{ steps.package.outputs.name }}-boot\` |"
+              echo "| vendor_a.img | \`${{ steps.package.outputs.name }}-vendor\` |"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Image.gz
@@ -421,20 +522,49 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload AnyKernel3 zip
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.package.outputs.name }}-AK3
-          path: dist/${{ steps.package.outputs.name }}-AK3.zip
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 30
-
       - name: Upload modules bundle
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}-modules
           path: dist/${{ steps.package.outputs.bundle }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload C4 boot_a.img
+        if: steps.stock.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-boot
+          path: dist/boot_a.img
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload C4 vendor_a.img
+        if: steps.stock.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-vendor
+          path: dist/vendor_a.img
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload C4 stage-1 modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-stage1
+          path: dist/stage1-modules.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload C4 stage-2 modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-stage2
+          path: dist/stage2-modules.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
@@ -468,12 +598,15 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           PKG="${{ steps.package.outputs.name }}"
           BUNDLE="${{ steps.package.outputs.bundle }}"
+          FILES=(dist/Image.gz "dist/${BUNDLE}.tar.gz"
+                 dist/stage1-modules.tar.gz dist/stage2-modules.tar.gz)
+          if [ -f dist/boot_a.img ]; then
+            FILES+=(dist/boot_a.img dist/vendor_a.img)
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/Image.gz \
-              "dist/${PKG}-AK3.zip" "dist/${BUNDLE}.tar.gz" --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" dist/Image.gz \
-              "dist/${PKG}-AK3.zip" "dist/${BUNDLE}.tar.gz" \
+            gh release create "$TAG" "${FILES[@]}" \
               --title "$TAG" --generate-notes
           fi
 
