@@ -18,6 +18,7 @@
  * node when the board wires a dedicated rail.
  */
 #include <linux/device.h>
+#include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -30,6 +31,7 @@ struct c4_vibrator {
 	struct device *dev;
 	struct class *cls;
 	struct device *sysfs_dev;
+	struct led_classdev led;
 	struct regulator *supply;
 	struct delayed_work off_work;
 	int max_ms;
@@ -101,6 +103,15 @@ static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
 
 static DEVICE_ATTR_RW(enable);
 
+static void c4_vib_led_set(struct led_classdev *cdev,
+			   enum led_brightness value)
+{
+	struct c4_vibrator *vib = container_of(cdev, struct c4_vibrator, led);
+
+	/* MTK's led-class vibrator writes the duration in ms as brightness */
+	c4_vib_run(vib, value);
+}
+
 static int c4_vibrator_probe(struct platform_device *pdev)
 {
 	struct c4_vibrator *vib;
@@ -149,6 +160,16 @@ static int c4_vibrator_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, vib);
 	c4_vib = vib;
 
+	/* The stock C4 kernel exposes /sys/class/leds/vibrator (the MTK led-class
+	 * vibrator); android.hardware.vibrator-service.mediatek knows both paths,
+	 * and this keeps the port bit-compatible with the stock userspace. */
+	vib->led.name = "vibrator";
+	vib->led.max_brightness = 255;
+	vib->led.brightness_set = c4_vib_led_set;
+	ret = led_classdev_register(&pdev->dev, &vib->led);
+	if (ret)
+		dev_warn(&pdev->dev, "led-class vibrator registration failed: %d\n", ret);
+
 	dev_info(&pdev->dev, "vibrator ready (max %d ms, supply %s)\n",
 		 vib->max_ms, vib->supply ? "yes" : "no");
 	return 0;
@@ -162,6 +183,8 @@ static int c4_vibrator_remove(struct platform_device *pdev)
 	if (vib->supply && vib->enabled)
 		regulator_disable(vib->supply);
 
+	if (vib->led.dev)
+		led_classdev_unregister(&vib->led);
 	device_remove_file(vib->sysfs_dev, &dev_attr_enable);
 	device_destroy(vib->cls, MKDEV(0, 0));
 	class_destroy(vib->cls);

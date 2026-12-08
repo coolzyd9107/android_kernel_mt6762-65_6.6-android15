@@ -46,12 +46,28 @@ c4_board_modules/             board drivers (see its own README)
 | `dtbo_a` | dt_table with 1 overlay (33 496 bytes) |
 | Panel | OTM1282B (`otm1282b_hd720_jd4p7`), 720x1280 portrait, 4.7", MIPI-DSI — built into the 4.19 kernel |
 | Touch | Hynitron CST3xx on i2c0 @ 0x5d (TP_RST GPIO174, EINT GPIO0, VLDO28) — built into the 4.19 kernel |
-| Accelerometer | MSA311 on i2c2 (the dtbo says 0x68, the part answers on 0x62/0x63) |
-| Haptic | PMIC regulator vibrator (`vibrator@0`, `vib_timer = 25`); the GT9764/GT9772 strings in the kernel are other board variants |
+| Accelerometer | MSA311 on **i2c1 @ 0x62** — the running stock device enumerates `/sys/bus/i2c/devices/1-0062` (and 1-0068), while the dtbo's `gsensor@68` fragment points at i2c2 and is not what the hardware uses |
+| Haptic | PMIC/regulator vibrator: stock exposes `/sys/class/leds/vibrator`, and `c4_vibrator.ko` provides that LED node plus `/sys/class/timed_output/vibrator/enable` |
 
 The C4 is therefore *not* a GKI 2.0 device in stock form: it has no
 `vendor_boot`, the kernel carries its own ramdisk and dtb, and every module
 sits in `/vendor/lib/modules`.  The port has to work with that layout.
+
+### Observed on the running stock device (adb)
+
+```
+model C4, Android 13, kernel 4.19.191 #1 SMP PREEMPT (Android clang 11.0.1)
+ro.board.platform=mt6765   ro.secure=1   ro.debuggable=0   ro.adb.secure=1
+
+input:  mtk-kpd, mtk-pmic-keys, mtk-tpd (event2), mt63xx-accdet Headset
+i2c:    0-005d (touch)   1-0062, 1-0068 (sensors)
+leds:   lcd-backlight, vibrator, mt6370_pmu_bled
+graphics: fb0 / mtkfb (vendor framebuffer, no DRM node)
+```
+
+That is what the overlay and the board drivers are built against: touch on
+i2c0@0x5d, accelerometer on i2c1@0x62, LED-class vibrator and backlight, and a
+display path that is still MediaTek's `mtkfb` rather than DRM.
 
 ## boot_a.img layout
 

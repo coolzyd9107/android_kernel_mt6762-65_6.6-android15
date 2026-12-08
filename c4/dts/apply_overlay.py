@@ -101,7 +101,7 @@ def main() -> int:
     print(f"base FDT   : {len(base)} bytes ({args.stock_boot})")
     print(f"merged FDT : {len(merged)} bytes -> {args.out}")
     print("  touchscreen@5d  (hynitron,cst3xx, i2c0 0x5d, reset gpio174, eint gpio0)")
-    print("  accelerometer   (memsensing,msa311, i2c2 0x62)")
+    print("  accelerometer   (memsensing,msa311, i2c1 0x62)")
     return 0
 
 

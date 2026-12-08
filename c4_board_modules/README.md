@@ -15,8 +15,8 @@ make -C $KDIR M=$PWD \
 | `panel-otm1282b.ko` | 1 | `keplus,c4-otm1282b` (MIPI-DSI) | stock 4.19 kernel identifies `otm1282b_hd720_jd4p7` (Himax OTM1282B, 720x1280, 4.7") |
 | `cst3xx_ts.ko` | 1 | `hynitron,cst3xx` (i2c0 @ 0x5d) | stock kernel carries `Hynitron_MTK_CST3XX_Driver_V1.2`; dtbo fragment@23 `cap_touch@5d`, fragment@55 gives TP_RST=GPIO174 and TP_EINT=GPIO0 |
 | `c4_lcd_led.ko` | 1 | LED class `lcd-backlight` | Android lights HAL writes `/sys/class/leds/lcd-backlight`; bridges to the panel's DCS 0x51 backlight |
-| `msa311.ko` | 2 | `memsensing,msa311` (i2c2 @ 0x62) | stock kernel contains the MSA311 driver strings (`msa311-register-map.txt`); upstream IIO driver, GPL-2.0, taken verbatim from mainline (Dmitry Rokosov) |
-| `c4_vibrator.ko` | 2 | `mediatek,vibrator` | dtbo fragment@1 `vibrator@0` (vib_timer/vib_limit/vib_vol) |
+| `msa311.ko` | 2 | `memsensing,msa311` (i2c1 @ 0x62) | stock kernel contains the MSA311 driver strings; the running device enumerates it as `/sys/bus/i2c/devices/1-0062`; upstream IIO driver, GPL-2.0, taken verbatim from mainline (Dmitry Rokosov) |
+| `c4_vibrator.ko` | 2 | `mediatek,vibrator` | dtbo fragment@1 `vibrator@0`; the stock kernel exposes `/sys/class/leds/vibrator`, so the module provides both that LED node and `/sys/class/timed_output/vibrator/enable` |
 
 ## Notes
 

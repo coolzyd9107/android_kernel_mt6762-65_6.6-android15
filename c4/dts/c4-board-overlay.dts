@@ -9,12 +9,15 @@
  * stock dtb with dtc + fdtoverlay (see apply_overlay.sh).
  *
  * Facts taken from the stock firmware:
- *   - the touch panel is on i2c0 at 0x5d (dtbo fragment@23, cap_touch@5d)
+ *   - the touch panel is on i2c0 at 0x5d (dtbo fragment@23, cap_touch@5d; the
+ *     running 4.19 kernel enumerates it as /sys/bus/i2c/devices/0-005d)
  *   - TP_RST is GPIO174 (dtbo fragment@55, rstoutput* pinmux = 0xae00)
  *   - TP_EINT is GPIO0    (dtbo fragment@55, eint* pinmux = 0x00)
  *   - vtouch is fed from PMIC VLDO28 (vtouch-supply)
  *   - the panel is 720x1280 portrait (dtbo tpd-resolution = <0x2d0 0x500>)
- *   - the accelerometer sits on i2c2 (dtbo fragment@24, gsensor@68)
+ *   - the accelerometer sits on i2c1 at 0x62 (/sys/bus/i2c/devices/1-0062 on
+ *     the running kernel; the dtbo's gsensor@68 fragment points at i2c2, which
+ *     the hardware does not use)
  *
  * The stock DT already has vibrator@0 with compatible = "mediatek,vibrator"
  * (dtbo fragment@1), which c4_vibrator.ko binds to, so it is not repeated.
@@ -59,15 +62,16 @@
 	};
 
 	fragment@1 {
-		target-path = "/i2c2@11009000";
+		target-path = "/i2c1@11008000";
 
 		__overlay__ {
 			compatible = "mediatek,mt6577-i2c";
 			#address-cells = <1>;
 			#size-cells = <0>;
 
-			/* MSA311 answers on 0x62 (SDO low) or 0x63; the stock
-			 * dtbo node says 0x68, which does not match the part. */
+			/* The running stock kernel enumerates the accelerometer on
+			 * bus 1 (/sys/bus/i2c/devices/1-0062), not on i2c2 as the
+			 * dtbo's gsensor@68 suggested.  MSA311 answers on 0x62. */
 			accelerometer@62 {
 				compatible = "memsensing,msa311";
 				reg = <0x62>;
