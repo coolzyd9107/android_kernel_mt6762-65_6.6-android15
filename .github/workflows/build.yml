@@ -200,7 +200,17 @@ jobs:
               open(p, "w").write(s)
           PY
 
+          KERNEL_SHA="$(git rev-parse HEAD)"
+          KERNEL_SHA12="$(git rev-parse --short=12 HEAD)"
+          echo "$KERNEL_SHA" > "$RUNNER_TEMP/kernel-commit.txt"
+          echo "$KERNEL_SHA12" > "$RUNNER_TEMP/kernel-sha12.txt"
           git log -1 --format='Kernel: %H %s'
+
+          # Drop git metadata after applying the vendor header overlay so
+          # setlocalversion cannot append "-g<sha>-dirty".  The release is
+          # then exactly CONFIG_LOCALVERSION:
+          #   6.6.143-android15-8-g<sha>-4k
+          rm -rf "$RUNNER_TEMP/ack/.git"
 
       - name: Configure official GKI kernel
         working-directory: ${{ runner.temp }}/ack
@@ -217,7 +227,8 @@ jobs:
           # Keep the KMI generation in the release string:
           # 6.6.143-android15-8-g<sha>-4k.  ksud parses it from the boot
           # image to select aarch64/android15-6.6_kernelsu.ko.
-          KERNEL_SHA="$(git rev-parse --short=12 HEAD)"
+          KERNEL_SHA="$(cat "$RUNNER_TEMP/kernel-sha12.txt")"
+          scripts/config --file out/.config -d LOCALVERSION_AUTO
           scripts/config --file out/.config \
             --set-str LOCALVERSION "-android15-${KMI_GENERATION}-g${KERNEL_SHA}-4k"
 
@@ -330,9 +341,8 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE="$(cat "$RUNNER_TEMP/kernel-release.txt")"
-          KERNEL_SHA="$(git -C "$RUNNER_TEMP/ack" rev-parse --short=12 HEAD)"
           REPO_SHA="$(git rev-parse --short=7 HEAD)"
-          PKG="mt6765-gki-${RELEASE}-${KERNEL_SHA}-${REPO_SHA}"
+          PKG="mt6765-gki-${RELEASE}-${REPO_SHA}"
           DEST="dist/$PKG"
           mkdir -p "$DEST"
 
@@ -348,7 +358,7 @@ jobs:
 
           {
             echo "kernel_repo=${KERNEL_REPO}"
-            echo "kernel_commit=$(git -C "$RUNNER_TEMP/ack" rev-parse HEAD)"
+            echo "kernel_commit=$(cat "$RUNNER_TEMP/kernel-commit.txt")"
             echo "kernel_release=${RELEASE}"
             echo "clang=r510928 (DDK ${DDK_IMAGE##*:})"
             echo "kmi_generation=${KMI_GENERATION}"
