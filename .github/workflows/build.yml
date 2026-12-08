@@ -331,6 +331,18 @@ jobs:
 
           make O=out ARCH="$ARCH" LLVM=1 olddefconfig
 
+          # The board is unstable with KASLR: the same image sometimes reaches
+          # 0.7s and sometimes dies before the ramoops console is registered
+          # (no log at all), and KASLR also forces KPTI on:
+          #   CPU features: kernel page table isolation forced ON by KASLR
+          # nokaslr is an early param and bootconfig keys only reach
+          # static_command_line (parsed after parse_early_param), so the only
+          # way to turn it off is to build it out.
+          scripts/config --file out/.config -d RANDOMIZE_BASE
+          make O=out ARCH="$ARCH" LLVM=1 olddefconfig
+          grep -E '^CONFIG_(RANDOMIZE_BASE|UNMAP_KERNEL_AT_EL0|RANDOMIZE_MODULE_REGION)' out/.config ||
+            echo "CONFIG_RANDOMIZE_BASE is off"
+
           # Requirements for a KMI/CFI compatible kernel and for the
           # KernelSU LKM (all provided by the official gki_defconfig).
           for opt in CFI_CLANG KALLSYMS_ALL DEBUG_INFO_BTF KPROBES \
