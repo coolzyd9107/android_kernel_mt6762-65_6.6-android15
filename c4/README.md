@@ -327,6 +327,40 @@ Still open, in the order they block a working device:
    larger module set needs the ext4 grown (the logical partition can be
    resized in fastbootd, the filesystem then needs `resize2fs`).
 
+## First 6.6 boot attempt (from expdb)
+
+The first 6.6 image booted and was reset before userspace, so `expdb` was
+dumped and analysed (`D:\C4_Work\expdb.img`, 20 MiB, MTK exception database).
+What it shows:
+
+```
+[0.000000] Linux version 6.6.143-android15-8-g170954b20ad9-4k
+[0.000000] KASLR enabled
+[0.000000] Machine model: MT6762V/WR
+[0.000000] [Firmware Bug]: Kernel image misaligned at boot, please fix your bootloader!
+[0.032607] CPU features: kernel page table isolation forced ON by KASLR
+[0.421735] ashmem: initialized
+[0.673024] Freeing initrd memory: 11592K          <-- last line
+```
+
+* the 11 592 KiB initrd is our rebuilt ramdisk, so the image we packed was the
+  one that ran;
+* the log stops right after `Freeing initrd memory` (a `rootfs_initcall`),
+  i.e. inside the late-initcall phase, **before** `Run /init` - and there is no
+  `Kernel panic` / `No working init found` anywhere in the dump, so the board
+  was reset rather than a panic being printed;
+* the bootloader puts the kernel at `0x40080000`, which is not 2 MiB aligned,
+  and KASLR then forces KPTI on.
+
+Two diagnostic images are built from the same release artifacts:
+
+| image | change | purpose |
+| --- | --- | --- |
+| `boot_a-nokaslr.img` | `nokaslr ignore_loglevel initcall_debug` | whatever happens, the log names the last initcall reached |
+| `boot_a-aligned.img` | the above + `--kernel-addr 0x40000000` (2 MiB aligned) | tests whether the misaligned load is what kills it |
+
+`patch_boot.py --cmdline-append ...` and `--kernel-addr ...` produce them.
+
 ## 中文说明
 
 C4 是 MT6762（BSP 参考板 `k62v1_64_bsp`，Android 13 / 4.19.191）播放器，

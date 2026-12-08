@@ -180,6 +180,12 @@ def main() -> int:
                          f"(default: {os.path.basename(PROPS_FILE)} next to this script)")
     ap.add_argument("--no-props", action="store_true",
                     help="do not touch prop.default (keeps the stock secure/adb flags)")
+    ap.add_argument("--cmdline-append",
+                    help="append these kernel parameters to the boot cmdline, "
+                         "e.g. \"nokaslr ignore_loglevel initcall_debug\"")
+    ap.add_argument("--kernel-addr", type=lambda s: int(s, 0),
+                    help="override the kernel load address; arm64 needs it 2 MiB "
+                         "aligned for KASLR (stock LK uses 0x40080000, which is not)")
     ap.add_argument("--info", action="store_true", help="print the header and exit")
     args = ap.parse_args()
 
@@ -214,7 +220,9 @@ def main() -> int:
 
     try:
         out = image.repack(kernel=kernel, ramdisk=ramdisk, dtb=dtb,
-                           image_size=args.image_size)
+                           image_size=args.image_size,
+                           kernel_addr=args.kernel_addr,
+                           cmdline_append=args.cmdline_append)
     except ValueError as exc:
         raise SystemExit(f"error: {exc}")
 

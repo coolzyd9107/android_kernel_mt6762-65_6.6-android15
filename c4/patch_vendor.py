@@ -108,7 +108,28 @@ def build_dep(modules) -> str:
     return "".join(f"/vendor/lib/modules/{name}.ko:\n" for name in modules)
 
 
-def patch(vendor: str, stage2: str, out: str):
+def grow_ext4(image: str, extra_blocks: int, block_size: int) -> int:
+    """Enlarge the ext4 image by extra_blocks and return the new free count."""
+    for tool in ("e2fsck", "resize2fs"):
+        if not shutil.which(tool):
+            raise SystemExit(f"{tool} not found: install e2fsprogs to grow the image")
+    new_size = os.path.getsize(image) + extra_blocks * block_size
+    new_size = (new_size + 0xFFFFF) & ~0xFFFFF          # round up to 1 MiB
+    print(f"growing ext4   : {os.path.getsize(image)} -> {new_size} bytes")
+    subprocess.run(["e2fsck", "-fy", image], capture_output=True, text=True)
+    with open(image, "r+b") as fh:
+        fh.truncate(new_size)
+    proc = subprocess.run(["resize2fs", image], capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout + proc.stderr)
+        raise SystemExit(f"resize2fs failed on {image}")
+    free, _ = free_blocks(image)
+    if free * block_size < extra_blocks * block_size:
+        raise SystemExit(f"{image}: grow did not free enough blocks ({free})")
+    return free
+
+
+def patch(vendor: str, stage2: str, out: str, grow: str = "auto"):
     modules, extras = read_stage2(stage2)
     if not modules:
         raise SystemExit(f"{stage2}: no .ko files")
@@ -141,14 +162,18 @@ def patch(vendor: str, stage2: str, out: str):
             debugfs(out, f"rm {directory}/{name}.ko", write=True)
     removed = len([n for n in modules if n in stock])
 
-    # 2. space check
+    # 2. space check, growing the ext4 when the new set does not fit
     free, block_size = free_blocks(out)
     need = sum(os.path.getsize(p) for p in modules.values())
     need_blocks = (need + block_size - 1) // block_size + 64
     print(f"free blocks       : {free} ({free * block_size / 1048576:.1f} MiB), "
           f"need ~{need_blocks} ({need / 1048576:.1f} MiB)")
     if free < need_blocks:
-        raise SystemExit(f"{out}: not enough free space for the new modules")
+        if grow == "no":
+            raise SystemExit(f"{out}: not enough free space for the new modules")
+        free = grow_ext4(out, need_blocks - free + 1024, block_size)
+        print(f"grown             : {os.path.getsize(out)} bytes, "
+              f"{free} free blocks ({free * block_size / 1048576:.1f} MiB)")
 
     # 3. write the new files
     for name, path in modules.items():
@@ -191,6 +216,10 @@ def main() -> int:
     ap.add_argument("--from-super", help="extract vendor_a from this super.img first")
     ap.add_argument("--stage2", help="stage-2 module tree (lib/modules/...)")
     ap.add_argument("--out", help="output image (may equal --vendor)")
+    ap.add_argument("--grow", default="auto", choices=["auto", "no"],
+                    help="auto: enlarge the ext4 with resize2fs when the new "
+                         "modules do not fit (the logical partition has to be "
+                         "resized when flashing); no: fail instead")
     ap.add_argument("--list", action="store_true", help="only list the stock modules")
     args = ap.parse_args()
 
@@ -219,7 +248,7 @@ def main() -> int:
             print(f"extracted vendor_a from {args.from_super} ({n} bytes)")
         if not vendor:
             ap.error("either --vendor or --from-super is required")
-        return patch(vendor, args.stage2, args.out)
+        return patch(vendor, args.stage2, args.out, args.grow)
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)

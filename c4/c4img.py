@@ -138,6 +138,8 @@ class C4BootImage:
         rgz = self.ramdisk[:2] == b"\x1f\x8b"
         is_dt_table = self.dtb[:4] == DT_TABLE_MAGIC
         avb_off = self.avb_offset if self.avb_offset is not None else "none"
+        cmdline = self.raw[OFF_CMDLINE:OFF_CMDLINE + 512].split(b"\0")[0].decode(
+            "ascii", "replace")
         return (
             f"header v{self.header_version} page={self.page_size} "
             f"size={len(self.raw)}\n"
@@ -147,6 +149,7 @@ class C4BootImage:
             f"(load {self.ramdisk_addr:#x}) gzip={rgz}\n"
             f"  dtb     @{self.dtb_offset:#x} {self.dtb_size} bytes "
             f"(load {self.dtb_addr:#x}) dt_table={is_dt_table}\n"
+            f"  cmdline {cmdline[:90]}\n"
             f"  avb     @{avb_off} blob={len(self.avb_blob)} bytes "
             f"footer={bool(self.avb_footer)}"
         )
@@ -164,7 +167,9 @@ class C4BootImage:
     # --------------------------------------------------------------- build
 
     def repack(self, kernel: bytes = None, ramdisk: bytes = None, dtb: bytes = None,
-               image_size: int = None, update_id: bool = True) -> bytes:
+               image_size: int = None, update_id: bool = True,
+               kernel_addr: int = None, cmdline_append: str = None,
+               cmdline: str = None) -> bytes:
         kernel = self.kernel if kernel is None else kernel
         ramdisk = self.ramdisk if ramdisk is None else ramdisk
         dtb = self.dtb if dtb is None else dtb
@@ -195,6 +200,19 @@ class C4BootImage:
             # the MTK boot path verifies it, and the staged content changed,
             # so clear it instead of leaving a stale hash behind.
             out[OFF_ID:OFF_ID + 32] = b"\0" * 32
+
+        if kernel_addr is not None:
+            struct.pack_into("<I", out, OFF_KERNEL_ADDR, kernel_addr)
+
+        if cmdline is None and cmdline_append:
+            old = bytes(out[OFF_CMDLINE:OFF_CMDLINE + 512]).split(b"\0")[0].decode(
+                "ascii", "replace")
+            extra = [a for a in cmdline_append.split() if a not in old.split()]
+            if extra:
+                cmdline = (old + " " + " ".join(extra)).strip()
+        if cmdline is not None:
+            raw = cmdline.encode("ascii", "replace")[:511]
+            out[OFF_CMDLINE:OFF_CMDLINE + 512] = raw + b"\0" * (512 - len(raw))
 
         if self.avb_blob:
             avb_off = len(out)          # already page aligned
