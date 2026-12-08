@@ -69,6 +69,10 @@ That is what the overlay and the board drivers are built against: touch on
 i2c0@0x5d, accelerometer on i2c1@0x62, LED-class vibrator and backlight, and a
 display path that is still MediaTek's `mtkfb` rather than DRM.
 
+`c4/tools/flash-test.ps1` automates the first hardware pass: it dumps the stock
+state, flashes a boot image, checks the props came from the new ramdisk and
+probes whether fastbootd enumerates (`-Restore` puts the stock `boot_a` back).
+
 ## boot_a.img layout
 
 `c4/patch_boot.py` writes exactly this layout, keeping the header metadata
