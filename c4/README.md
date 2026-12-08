@@ -16,6 +16,7 @@ c4/
 ├── modules.stage2.list       SoC modules for /vendor/lib/modules
 ├── modules.board.stage1.list board modules for the boot ramdisk (optional)
 ├── modules.board.stage2.list board modules for /vendor/lib/modules (optional)
+├── verify_image.py           post-pack checks (layout, KMI release, vermagic)
 ├── selftest_boot.py          checks the boot packer against the stock image
 └── selftest_stage.py         checks the stage splitter
 ```
@@ -134,6 +135,13 @@ Run the self-checks against the real stock image at any time:
 python3 c4/selftest_boot.py     # needs C4_STOCK_BOOT to point at boot_a.img
 python3 c4/selftest_stage.py
 ```
+
+Before flashing, `verify_image.py` re-reads the packed image and fails on the
+things that break a boot or the KernelSU LKM selection: wrong page size or load
+addresses, a missing dt_table, an inconsistent AVB footer, a kernel that is not
+gzip, a release string without `android15-8`, a `modules.load` entry with no
+file behind it, or modules whose `vermagic` does not match the kernel release.
+The workflow runs it right after `patch_boot.py`.
 
 ## Flashing
 

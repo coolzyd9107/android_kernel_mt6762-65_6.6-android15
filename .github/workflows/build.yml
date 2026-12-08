@@ -379,6 +379,18 @@ jobs:
             --out dist/boot_a.img
           ls -lh dist/boot_a.img
 
+      - name: Verify C4 boot_a.img
+        if: steps.stock.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          RELEASE="$(cat "$RUNNER_TEMP/kernel-release.txt")"
+          python3 c4/verify_image.py \
+            --boot dist/boot_a.img \
+            --kmi "$KMI_GENERATION" \
+            --release "$RELEASE" \
+            --stage1 dist/stages/stage1 \
+            --stage2 dist/stages/stage2
+
       - name: Patch C4 vendor_a.img
         if: steps.stock.outputs.available == 'true'
         run: |
