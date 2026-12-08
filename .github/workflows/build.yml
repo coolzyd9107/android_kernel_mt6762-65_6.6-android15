@@ -270,6 +270,45 @@ jobs:
           PY
           grep -n -A7 "static int __init armv8_pmu_driver_init" drivers/perf/arm_pmuv3.c
 
+          # The 6.6 boot goes silent right after the async initramfs thread
+          # prints "Freeing initrd memory", i.e. inside kernel_init() before
+          # run_init_process(), and neither softlockup_panic nor panic_print
+          # produces anything.  Put a marker after each step of that window so
+          # the log names the one that never returns.
+          python3 - <<'PY'
+          import pathlib
+
+          path = pathlib.Path("init/main.c")
+          src = path.read_text()
+
+          # (unique anchor, marker to insert right after the anchor)
+          edits = [
+              ("\tkernel_init_freeable();\n",
+               "C4 kernel_init_freeable_returned"),
+              ("\tasync_synchronize_full();\n\n\tsystem_state = SYSTEM_FREEING_INITMEM;",
+               "C4 async_synchronize_full_done"),
+              ("\tfree_initmem();\n\tmark_readonly();",
+               "C4 after_free_initmem"),
+              ("\tmark_readonly();\n\n\t/*\n\t * Kernel mappings are now finalized",
+               "C4 after_mark_readonly"),
+              ("\tpti_finalize();\n\n\tsystem_state = SYSTEM_RUNNING;",
+               "C4 after_pti_finalize"),
+              ("\trcu_end_inkernel_boot();\n\n\tdo_sysctl_args();",
+               "C4 after_rcu_end_inkernel_boot"),
+              ("\tdo_sysctl_args();\n\n\tif (ramdisk_execute_command) {",
+               "C4 after_do_sysctl_args"),
+          ]
+          for anchor, name in edits:
+              if src.count(anchor) != 1:
+                  raise SystemExit(f"anchor {name} found {src.count(anchor)} times")
+              first_line = anchor.split("\n")[0] + "\n"
+              marker = f"{first_line}\tpr_info(\"{name}\\n\");\n"
+              src = src.replace(anchor, marker + anchor[len(first_line):], 1)
+          path.write_text(src)
+          print("instrumented kernel_init()")
+          PY
+          grep -n "C4 " init/main.c
+
       - name: Configure official GKI kernel
         working-directory: ${{ runner.temp }}/ack
         run: |
