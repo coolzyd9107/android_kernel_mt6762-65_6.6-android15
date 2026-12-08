@@ -27,7 +27,7 @@ name: Build GKI 6.6 kernel + modules
 
 on:
   push:
-    branches: [main]
+    branches: [Famue-BF61]
     tags: ["v*"]
     paths:
       - "build.sh"
@@ -35,6 +35,7 @@ on:
       - "gki_meta/**"
       - "configs/**"
       - "vendor_headers/**"
+      - "bf61/**"
       - ".github/workflows/build.yml"
   workflow_dispatch:
     inputs:
@@ -63,6 +64,9 @@ jobs:
       KERNEL_FALLBACK_REPO: https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common
       KERNEL_BRANCH: android15-6.6
       KERNEL_COMMIT: ${{ inputs.kernel_commit || '170954b20ad9307c64c3ce705b609f50852e65ad' }}
+      BF61_REPO: https://github.com/Chanyouhi/BF61-Linux6.6-Android17-ROM
+      BF61_REF: 837d4112d2617397cc40dc061a88c77cdad771c9
+      BF61_RELEASE: v2.0.1
       KMI_GENERATION: "8"
       DDK_IMAGE: ghcr.io/ylarod/ddk-min:android15-6.6-20260828
       ARCH: arm64
@@ -291,6 +295,77 @@ jobs:
           bash ./build.sh
           ccache -s
 
+
+      - name: Build BF61 board modules
+        env:
+          KDIR: ${{ runner.temp }}/ack/out
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
+          BF61="$RUNNER_TEMP/bf61"
+          rm -rf "$BF61"
+          git init -q "$BF61"
+          cd "$BF61"
+          git remote add origin "$BF61_REPO"
+          git fetch --depth=1 origin "$BF61_REF"
+          git checkout --detach FETCH_HEAD
+          git log -1 --format='BF61: %H %s'
+
+          make -C "$KDIR" M="$BF61/bf61_board_modules" \
+            KBUILD_EXTRA_SYMBOLS="$GITHUB_WORKSPACE/dist/modules/MT6765_SoC.symvers" \
+            ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
+            -j"$(nproc)" modules
+          cp "$BF61"/bf61_board_modules/*.ko "$GITHUB_WORKSPACE/dist/modules/"
+          ls -1 "$GITHUB_WORKSPACE"/dist/modules/*.ko | wc -l
+          ccache -s
+
+      - name: Prepare BF61 stage-1 / stage-2 module sets
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/ccache-bin:$PATH"
+          # Match the stock stripped modules and keep the ext4 vendor image
+          # replacement small (when that step is added).
+          for ko in dist/modules/*.ko; do llvm-strip -d "$ko"; done
+          python3 bf61/stage_modules.py \
+            --soc dist/modules --board dist/modules \
+            --bf61 "$RUNNER_TEMP/bf61" --out dist/stages
+
+          # Generate stage-2 depmod data for the vendor push (the stock
+          # vendor image's modules.dep does not know the renamed wlan/wmt
+          # modules).
+          REL="$(cat "$RUNNER_TEMP/kernel-release.txt")"
+          DEPROOT="$RUNNER_TEMP/deproot"
+          rm -rf "$DEPROOT"
+          mkdir -p "$DEPROOT/lib/modules/$REL"
+          cp dist/stages/stage2/lib/modules/*.ko "$DEPROOT/lib/modules/$REL/"
+          depmod -b "$DEPROOT" "$REL"
+          cp "$DEPROOT/lib/modules/$REL"/modules.{dep,alias,softdep} \
+            dist/stages/stage2/lib/modules/ 2>/dev/null || true
+          cp dist/stages/stage2/modules.load.stage2 \
+            dist/stages/stage2/lib/modules/modules.load
+
+          tar -C dist/stages/stage1 -czf dist/stage1-modules.tar.gz .
+          tar -C dist/stages/stage2 -czf dist/stage2-modules.tar.gz .
+          ls -lh dist/stage1-modules.tar.gz dist/stage2-modules.tar.gz
+
+      - name: Patch BF61 boot_a and vendor_boot_a
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/Chanyouhi/BF61-Linux6.6-Android17-ROM/releases/download/${BF61_RELEASE}"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/boot_a.stock.img" "$BASE/boot_a.img"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/vendor_boot.stock.img" "$BASE/vendor_boot_a.img"
+
+          python3 bf61/patch_boot.py \
+            "$RUNNER_TEMP/boot_a.stock.img" \
+            "$RUNNER_TEMP/ack/out/arch/arm64/boot/Image.gz" \
+            dist/boot_a.img
+          python3 bf61/patch_vendor_boot.py \
+            "$RUNNER_TEMP/vendor_boot.stock.img" \
+            dist/stages/stage1/lib/modules \
+            dist/stages/stage1/modules.load.stage1 \
+            dist/vendor_boot_a.img
+          ls -lh dist/boot_a.img dist/vendor_boot_a.img
+
       - name: Compare KMI with official GKI Module.symvers
         id: kmi
         run: |
@@ -410,6 +485,8 @@ jobs:
             echo "| Image.gz | \`${{ steps.package.outputs.name }}-Image.gz\` |"
             echo "| AnyKernel3 | \`${{ steps.package.outputs.name }}-AK3.zip\` |"
             echo "| Modules bundle | \`${{ steps.package.outputs.bundle }}.tar.gz\` |"
+            echo "| boot_a.img | \`boot_a.img\` |"
+            echo "| vendor_boot_a.img | \`vendor_boot_a.img\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Image.gz
@@ -435,6 +512,43 @@ jobs:
         with:
           name: ${{ steps.package.outputs.name }}-modules
           path: dist/${{ steps.package.outputs.bundle }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+
+      - name: Upload BF61 boot_a.img
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-boot
+          path: dist/boot_a.img
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload BF61 vendor_boot_a.img
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-vendor_boot
+          path: dist/vendor_boot_a.img
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload BF61 stage-1 modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-stage1
+          path: dist/stage1-modules.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload BF61 stage-2 modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-stage2
+          path: dist/stage2-modules.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
@@ -469,11 +583,15 @@ jobs:
           PKG="${{ steps.package.outputs.name }}"
           BUNDLE="${{ steps.package.outputs.bundle }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/Image.gz \
-              "dist/${PKG}-AK3.zip" "dist/${BUNDLE}.tar.gz" --clobber
+            gh release upload "$TAG" dist/Image.gz dist/boot_a.img \
+              dist/vendor_boot_a.img "dist/${PKG}-AK3.zip" \
+              "dist/${BUNDLE}.tar.gz" dist/stage1-modules.tar.gz \
+              dist/stage2-modules.tar.gz --clobber
           else
-            gh release create "$TAG" dist/Image.gz \
-              "dist/${PKG}-AK3.zip" "dist/${BUNDLE}.tar.gz" \
+            gh release create "$TAG" dist/Image.gz dist/boot_a.img \
+              dist/vendor_boot_a.img "dist/${PKG}-AK3.zip" \
+              "dist/${BUNDLE}.tar.gz" dist/stage1-modules.tar.gz \
+              dist/stage2-modules.tar.gz \
               --title "$TAG" --generate-notes
           fi
 
