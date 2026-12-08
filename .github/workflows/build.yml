@@ -393,6 +393,7 @@ jobs:
             --boot dist/boot_a.img \
             --kmi "$KMI_GENERATION" \
             --release "$RELEASE" \
+            --expect-debug-props \
             --stage1 dist/stages/stage1 \
             --stage2 dist/stages/stage2
 

@@ -54,7 +54,69 @@ def read_stage_dir(path: str):
     return modules, extras
 
 
-def patch_ramdisk(ramdisk: bytes, stage1: str = None, keep_modules: bool = False) -> bytes:
+PROPS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ramdisk-props.txt")
+
+
+def read_props(path: str):
+    """Return [(key, value)] from a simple key=value file."""
+    props = []
+    for lineno, line in enumerate(open(path, encoding="utf-8"), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            raise SystemExit(f"{path}:{lineno}: expected key=value, got {line!r}")
+        key, value = line.split("=", 1)
+        props.append((key.strip(), value.strip()))
+    return props
+
+
+def patch_props(entries, props):
+    """Override properties in prop.default (and default.prop when it is a file).
+
+    init reads /prop.default for the default property set; the recovery /
+    fastbootd path uses the same file, which is why ro.secure / ro.adb.secure /
+    ro.debuggable are overridden here instead of in a vendor image.
+    """
+    wanted = dict(props)
+    targets = [e for e in entries if e[0] in ("prop.default", "default.prop")]
+    if not targets:
+        entries.append(["prop.default", 0o100644, b""])
+        targets = [entries[-1]]
+
+    changed = 0
+    for entry in targets:
+        name, mode, payload = entry
+        if (mode & 0o170000) == 0o120000:      # symlink, e.g. default.prop -> prop.default
+            continue
+        text = payload.decode("utf-8", "replace")
+        lines = text.splitlines()
+        seen = set()
+        out = []
+        for line in lines:
+            key = line.split("=", 1)[0].strip() if "=" in line else None
+            if key in wanted:
+                seen.add(key)
+                new = f"{key}={wanted[key]}"
+                if line != new:
+                    out.append(new)
+                    changed += 1
+                else:
+                    out.append(line)
+                continue
+            out.append(line)
+        for key, value in props:
+            if key not in seen:
+                out.append(f"{key}={value}")
+                changed += 1
+        entry[2] = ("\n".join(out) + "\n").encode()
+        print(f"  {name:12s}: {len(props)} properties enforced "
+              f"({', '.join(f'{k}={v}' for k, v in props)})")
+    return changed
+
+
+def patch_ramdisk(ramdisk: bytes, stage1: str = None, keep_modules: bool = False,
+                  props=None) -> bytes:
     raw = c4img.decompress(ramdisk)
     entries = c4img.cpio_parse(raw)
     if not entries:
@@ -91,6 +153,9 @@ def patch_ramdisk(ramdisk: bytes, stage1: str = None, keep_modules: bool = False
             kept.append(["lib/modules/modules.load", 0o100644, extras["modules.load"]])
         entries = kept
 
+    if props:
+        patch_props(entries, props)
+
     new_raw = c4img.cpio_build(entries)
     out = c4img.compress(new_raw)
     print(f"  ramdisk         : {len(ramdisk)} -> {len(out)} bytes gzip, "
@@ -110,6 +175,11 @@ def main() -> int:
                     help="output size; default: keep the stock partition size")
     ap.add_argument("--keep-old-modules", action="store_true",
                     help="keep ramdisk modules that are not in the stage-1 set")
+    ap.add_argument("--props", default=PROPS_FILE,
+                    help="property overrides applied to prop.default "
+                         f"(default: {os.path.basename(PROPS_FILE)} next to this script)")
+    ap.add_argument("--no-props", action="store_true",
+                    help="do not touch prop.default (keeps the stock secure/adb flags)")
     ap.add_argument("--info", action="store_true", help="print the header and exit")
     args = ap.parse_args()
 
@@ -134,7 +204,13 @@ def main() -> int:
         print(f"warning: {args.kernel} does not start with the gzip magic", file=sys.stderr)
 
     dtb = open(args.dtb, "rb").read() if args.dtb else None
-    ramdisk = patch_ramdisk(image.ramdisk, args.stage1, args.keep_old_modules)
+    props = None
+    if not args.no_props:
+        if not os.path.isfile(args.props):
+            raise SystemExit(f"--props {args.props}: file not found "
+                             "(use --no-props to skip)")
+        props = read_props(args.props)
+    ramdisk = patch_ramdisk(image.ramdisk, args.stage1, args.keep_old_modules, props)
 
     try:
         out = image.repack(kernel=kernel, ramdisk=ramdisk, dtb=dtb,

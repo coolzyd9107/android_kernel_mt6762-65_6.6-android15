@@ -86,6 +86,9 @@ def main() -> int:
     ap.add_argument("--boot", required=True)
     ap.add_argument("--kmi", default="8", help="expected KMI generation (default 8)")
     ap.add_argument("--release", help="expected release prefix, e.g. 6.6.143-android15-8")
+    ap.add_argument("--expect-debug-props", action="store_true",
+                    help="require ro.adb.secure=0 / ro.secure=0 / ro.debuggable=1 "
+                         "in the ramdisk prop.default")
     ap.add_argument("--stage1", help="stage-1 tree that was packed (vermagic check)")
     ap.add_argument("--stage2", help="stage-2 tree for the vendor image")
     args = ap.parse_args()
@@ -154,6 +157,26 @@ def main() -> int:
     ko_files = sorted(n for n in entries if n.startswith("lib/modules/") and n.endswith(".ko"))
     if not ko_files:
         warn("no modules in the boot ramdisk")
+
+    # --- debuggable ramdisk (fastbootd / adb) ---------------------------
+    if args.expect_debug_props:
+        prop = entries.get("prop.default")
+        if prop is None:
+            fail("ramdisk has no prop.default, cannot enable fastbootd")
+        else:
+            text = prop.decode("utf-8", "replace")
+            wanted = {"ro.adb.secure": "0", "ro.secure": "0", "ro.debuggable": "1"}
+            values = {}
+            for line in text.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    values.setdefault(k.strip(), v.strip())
+            for key, want in wanted.items():
+                got = values.get(key)
+                if got != want:
+                    fail(f"prop.default has {key}={got}, expected {want}")
+            print("debug props   : "
+                  + ", ".join(f"{k}={values.get(k)}" for k in wanted))
 
     # --- vermagic -------------------------------------------------------
     # UTS_RELEASE (with -g<sha>) is exactly the first vermagic token.

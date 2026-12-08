@@ -173,6 +173,39 @@ ext4 back into a copy of `super.img` at the extent reported by
 Keep a copy of the stock `boot_a.img` / `vendor_a.img`: recovery is
 `fastboot flash boot_a boot_a.stock.img` plus the stock vendor image.
 
+### fastbootd / debuggable ramdisk
+
+The stock ramdisk is a *user* build: `prop.default` carries `ro.adb.secure=1`,
+`ro.secure=1` and `ro.debuggable=0`, which keeps adbd unprivileged on the boot
+ramdisk and leaves `fastboot reboot fastboot` (fastbootd) unreachable.  Since
+`vendor_a` is a logical partition, that blocks patching the vendor image from
+the device side.
+
+`patch_boot.py` therefore enforces the three properties from
+[`ramdisk-props.txt`](ramdisk-props.txt) by default:
+
+```
+ro.adb.secure=0
+ro.secure=0
+ro.debuggable=1
+```
+
+Only the ramdisk copy of `prop.default` is rewritten (the `default.prop`
+symlink, the rest of the ramdisk, the kernel, the dtb and the AVB trailer are
+untouched); `--no-props` keeps the stock values and `--props FILE` applies a
+different set.  `verify_image.py --expect-debug-props` checks the result and
+the workflow runs it, so every CI boot image is fastbootd-capable.
+
+To get fastbootd back on a stock device without waiting for a full build, the
+stock kernel can be kept and only the ramdisk rebuilt:
+
+```bash
+python3 c4/patch_boot.py --stock boot_a.img --kernel Image.stock.gz \
+    --out boot_a-debug.img            # prop.default patched, everything else stock
+fastboot flash boot_a boot_a-debug.img
+fastboot reboot fastboot                # fastbootd should now enumerate
+```
+
 ## KMI / KernelSU
 
 Nothing changed relative to `main`, which is the point: the kernel is built

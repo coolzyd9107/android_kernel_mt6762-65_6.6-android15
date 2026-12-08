@@ -1,0 +1,15 @@
+# Properties enforced in the boot ramdisk's prop.default by patch_boot.py.
+#
+# The C4 stock ramdisk ships a user build (ro.secure=1, ro.adb.secure=1,
+# ro.debuggable=0).  In that configuration adbd on the boot ramdisk runs
+# unprivileged and fastbootd does not come up, so the device cannot be reached
+# with `fastboot reboot fastboot` / `adb`.
+#
+# These three overrides make the boot ramdisk a debuggable, non-secure build,
+# which is what brings fastbootd back.  They only touch the ramdisk copy of
+# prop.default; the vendor/system partitions keep their own properties.
+#
+# Pass --no-props to patch_boot.py to keep the stock values.
+ro.adb.secure=0
+ro.secure=0
+ro.debuggable=1
