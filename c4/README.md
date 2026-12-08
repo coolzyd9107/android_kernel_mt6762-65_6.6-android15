@@ -226,6 +226,22 @@ fastboot flash boot_a boot_a-debug.img
 fastboot reboot fastboot                # fastbootd should now enumerate
 ```
 
+**Verified on hardware** (C4, slot `_a`, `verifiedbootstate: orange`):
+
+```
+fastboot flash boot_a boot_a-debug.img   -> OKAY, device boots, adb back
+adb reboot fastboot                       -> fastbootd up:
+  getvar is-userspace        : yes
+  getvar is-logical:vendor_a : yes
+  getvar partition-size:vendor_a : 0x15FBE000   (= the 368 828 416 byte vendor)
+fastboot flash vendor_a vendor_a.img      -> OKAY (352 MiB sparse, ~21 s)
+```
+
+Note that in *normal* boot the three properties still report `1/0/1`: the
+ramdisk's `prop.default` is not what defines them there (vendor/system props
+win, and a marker property injected into the ramdisk does not show up at all).
+fastbootd, however, runs *from* the ramdisk, which is why the override fixes it.
+
 ## KMI / KernelSU
 
 Nothing changed relative to `main`, which is the point: the kernel is built
