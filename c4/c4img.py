@@ -37,6 +37,7 @@ This module only depends on the Python standard library.
 from __future__ import annotations
 
 import gzip
+import zlib
 import io
 import os
 import struct
@@ -299,7 +300,9 @@ def cpio_build(entries) -> bytes:
 
 def decompress(blob: bytes) -> bytes:
     if blob[:2] == b"\x1f\x8b":
-        return gzip.decompress(blob)
+        # tolerate a trailing bootconfig blob appended after the gzip member
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        return d.decompress(blob)
     if blob[:4] == b"\x28\xb5\x2f\xfd":
         try:
             import zstandard  # noqa: F401

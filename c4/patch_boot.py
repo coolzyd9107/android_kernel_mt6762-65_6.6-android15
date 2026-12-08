@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import struct
 import sys
 
 import c4img
@@ -115,8 +116,23 @@ def patch_props(entries, props):
     return changed
 
 
+def build_bootconfig(text: str) -> bytes:
+    """Build an Android/Linux bootconfig trailer.
+
+    The kernel (``setup_boot_config``) scans the end of the initrd for the
+    ``#BOOTCONFIG`` magic, reads the size + checksum in front of it, cuts that
+    data off the initrd and applies the keys as extra kernel parameters.  This
+    is how parameters get in when the bootloader owns the command line (the C4
+    LK builds its own cmdline and ignores the boot header one).
+    """
+    body = text.encode()
+    if not body.endswith(b"\n"):
+        body += b"\n"
+    return body + struct.pack("<II", sum(body) & 0xFFFFFFFF, len(body)) + b"#BOOTCONFIG\n"
+
+
 def patch_ramdisk(ramdisk: bytes, stage1: str = None, keep_modules: bool = False,
-                  props=None) -> bytes:
+                  props=None, bootconfig: str = None) -> bytes:
     raw = c4img.decompress(ramdisk)
     entries = c4img.cpio_parse(raw)
     if not entries:
@@ -158,6 +174,11 @@ def patch_ramdisk(ramdisk: bytes, stage1: str = None, keep_modules: bool = False
 
     new_raw = c4img.cpio_build(entries)
     out = c4img.compress(new_raw)
+    if bootconfig:
+        trailer = build_bootconfig(bootconfig)
+        out += trailer
+        print(f"  bootconfig     : {len(trailer)} bytes appended to the ramdisk "
+              f"({bootconfig.strip()!r})")
     print(f"  ramdisk         : {len(ramdisk)} -> {len(out)} bytes gzip, "
           f"{len(entries)} entries")
     return out
@@ -186,6 +207,11 @@ def main() -> int:
     ap.add_argument("--kernel-addr", type=lambda s: int(s, 0),
                     help="override the kernel load address; arm64 needs it 2 MiB "
                          "aligned for KASLR (stock LK uses 0x40080000, which is not)")
+    ap.add_argument("--bootconfig",
+                    help="extra kernel parameters injected through the bootconfig "
+                         "trailer appended to the ramdisk (needed when the "
+                         "bootloader builds its own cmdline), e.g. "
+                         "\"nokaslr initcall_debug ignore_loglevel\"")
     ap.add_argument("--info", action="store_true", help="print the header and exit")
     args = ap.parse_args()
 
@@ -216,7 +242,8 @@ def main() -> int:
             raise SystemExit(f"--props {args.props}: file not found "
                              "(use --no-props to skip)")
         props = read_props(args.props)
-    ramdisk = patch_ramdisk(image.ramdisk, args.stage1, args.keep_old_modules, props)
+    ramdisk = patch_ramdisk(image.ramdisk, args.stage1, args.keep_old_modules, props,
+                            args.bootconfig)
 
     try:
         out = image.repack(kernel=kernel, ramdisk=ramdisk, dtb=dtb,
