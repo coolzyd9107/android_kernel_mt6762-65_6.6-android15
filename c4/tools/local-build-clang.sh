@@ -1,0 +1,89 @@
+#!/bin/bash
+# C4 local build that mirrors the GitHub Actions job 1:1.
+#
+#   * same kernel commit     170954b20ad9307c64c3ce705b609f50852e65ad
+#   * same toolchain         DDK clang r510928 (unpacked from the DDK image)
+#   * same config            gki_defconfig + MMC_CQHCI + the KMI release string
+#   * same patch set         c4/tools/patch-tree.py
+#   * same make flags        LLVM=1 LLVM_IAS=1
+#
+# Only differences: out dir is out_llvm, and RANDOMIZE_BASE is off (bring-up).
+#
+#   local-build-clang.sh <tag> [--modules]
+#
+set -euo pipefail
+
+TAG=${1:-clang}
+WANT_MODULES=${2:-}
+K=$HOME/ack-6.6
+OUT=$K/out_llvm
+REPO=/mnt/d/C4_Work/android_kernel_mt6762-65_6.6-android15
+D=/mnt/d/C4_Work/dist
+KERNEL_SHA=170954b20ad9
+CLANG_DIR=$HOME/ddk-root/rootfs/opt/ddk/clang/clang-r510928
+
+export ARCH=arm64
+export PATH="$CLANG_DIR/bin:$PATH"
+
+echo "== toolchain"
+clang --version | head -2
+ld.lld --version | head -1
+
+echo
+echo "== kernel tree"
+cd "$K"
+git checkout -- . 2>/dev/null || true
+git log --oneline -1
+if ! git cat-file -e "$KERNEL_SHA^{commit}" 2>/dev/null; then
+    echo "== fetching $KERNEL_SHA (same commit CI builds)"
+    git fetch --depth=1 origin 170954b20ad9307c64c3ce705b609f50852e65ad ||
+        git fetch --depth=1 https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common \
+            170954b20ad9307c64c3ce705b609f50852e65ad
+fi
+git checkout --detach "$KERNEL_SHA" 2>/dev/null || git checkout --detach 170954b20ad9307c64c3ce705b609f50852e65ad
+git checkout -- . 2>/dev/null || true
+git log --oneline -1
+git status --short | head -3
+
+echo
+echo "== apply the C4 patches"
+python3 "$REPO/c4/tools/patch-tree.py"
+
+echo
+echo "== configure exactly like the workflow"
+rm -rf out_llvm
+make O=out_llvm ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig >/dev/null
+scripts/config --file out_llvm/.config -e MMC_CQHCI
+scripts/config --file out_llvm/.config -d LOCALVERSION_AUTO
+scripts/config --file out_llvm/.config \
+    --set-str LOCALVERSION "-android15-8-g${KERNEL_SHA}-4k-c4$TAG"
+scripts/config --file out_llvm/.config -d RANDOMIZE_BASE
+make O=out_llvm ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig >/dev/null
+grep -E '^CONFIG_(CC_IS_CLANG|CFI_CLANG|LTO|MODVERSIONS|RANDOMIZE_BASE|LOCALVERSION)=' out_llvm/.config
+
+echo
+echo "== build"
+date
+if [ "$WANT_MODULES" = "--modules" ]; then
+    make O=out_llvm ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image.gz modules 2>&1 | tail -6
+else
+    make O=out_llvm ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image.gz 2>&1 | tail -6
+fi
+date
+ls -l out_llvm/arch/arm64/boot/Image.gz
+cat out_llvm/include/config/kernel.release
+
+echo
+echo "== pack the boot image"
+cd "$REPO"
+python3 c4/patch_boot.py \
+  --stock "$D/c4-stock/boot_a.img" \
+  --kernel "$K/out_llvm/arch/arm64/boot/Image.gz" \
+  --stage1 "$D/release/stage1" \
+  --dtb "$D/release/c4-board-nopmu.dtb" \
+  --bootconfig "kernel.initcall_debug kernel.ignore_loglevel kernel.nmi_watchdog=0 kernel.softlockup_panic=1 kernel.watchdog_thresh=5 kernel.panic_print=0xff c4img=$TAG" \
+  --kernel-addr 0x40000000 \
+  --out "$D/recover/boot_a-$TAG.img" 2>&1 | tail -4
+sha256sum "$D/recover/boot_a-$TAG.img"
+cp -f "$D/recover/boot_a-$TAG.img" "/mnt/d/C4_Work/boot_a-$TAG.img"
+echo "DONE: D:\\C4_Work\\boot_a-$TAG.img"
