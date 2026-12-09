@@ -311,6 +311,83 @@ def patch_single_cpu() -> None:
     print("single cpu: secondaries will stay offline")
 
 
+def patch_setlocalversion() -> None:
+    """Stop setlocalversion from appending "+" to the release string.
+
+    A patched (dirty) tree makes scripts/setlocalversion print "+", so
+    kernel.release becomes "...-android15-8-g<sha>-4k+".  The CI-built modules
+    carry the clean vermagic "...-4k SMP preempt ..." and would be rejected by
+    the vermagic check, which is exactly what kept mtk-sd from loading (and
+    first-stage init waiting for block devices).
+    """
+    p = ROOT / "scripts/setlocalversion"
+    if not p.exists():
+        raise SystemExit("scripts/setlocalversion missing")
+    p.write_text("#!/bin/sh\n"
+                 "# C4: keep the release string identical to the CI build\n"
+                 "exit 0\n")
+    p.chmod(0o755)
+    print("setlocalversion: neutralised (release has no '+' suffix)")
+
+
+def patch_no_wfi() -> None:
+    """Never execute WFI (C4_NO_WFI=1).
+
+    Everything we have seen fits a machine that freezes the moment its last CPU
+    goes idle: with 8 CPUs the log dies at ~0.5 s, with 1 CPU it reaches
+    first-stage init and then stops exactly when init blocks waiting for
+    uevents - and the stack dumper, hung-task detector and timers all go quiet
+    together.  Replacing the WFI with a spin keeps every CPU awake; if the boot
+    then keeps running, the idle entry (PSCI/WFI handshake with the ATF) is the
+    culprit.
+    """
+    import os
+
+    if os.environ.get("C4_NO_WFI", "0") != "1":
+        print("no-wfi: skipped (set C4_NO_WFI=1 to enable)")
+        return
+
+    p = ROOT / "arch/arm64/kernel/idle.c"
+    src = p.read_text()
+    if "C4: WFI replaced" in src:
+        print("no-wfi: already patched")
+        return
+    anchor = ("void noinstr arch_cpu_idle(void)\n"
+              "{\n")
+    if src.count(anchor) != 1:
+        raise SystemExit(f"arch_cpu_idle anchor not unique ({src.count(anchor)})")
+    new = (anchor +
+           "\t/* C4: WFI replaced by a spin; see patch-tree.py */\n"
+           "\tlocal_irq_enable();\n"
+           "\treturn;\n")
+    p.write_text(src.replace(anchor, new, 1))
+    print("no-wfi: arch_cpu_idle() spins instead of WFI")
+
+
+def patch_vendor_mtk_sd() -> None:
+    """Use the vendor mtk-sd driver as a built-in (C4_VENDOR_MMC_SRC=<path>).
+
+    The in-tree mtk-sd has no MT6765 support at all (its match table stops at
+    mt8183), and Android's first-stage module loader refuses to load our .ko
+    modules ("LoadWithAliases was unable to load mtk_sd"), so eMMC never shows
+    up and init waits for block devices forever.  Compiling the vendor driver
+    in removes both problems at once.
+    """
+    import os
+    import shutil
+
+    src = os.environ.get("C4_VENDOR_MMC_SRC", "")
+    if not src:
+        print("vendor mtk-sd: skipped (set C4_VENDOR_MMC_SRC to the .c file)")
+        return
+    if not os.path.exists(src):
+        raise SystemExit(f"vendor mtk-sd source not found: {src}")
+    dst = ROOT / "drivers/mmc/host/mtk-sd.c"
+    shutil.copyfile(src, dst)
+    print(f"vendor mtk-sd: installed from {os.path.basename(src)} "
+          f"({os.path.getsize(dst)} bytes)")
+
+
 if __name__ == "__main__":
     patch_pmu()
     patch_kernel_init()
@@ -320,6 +397,8 @@ if __name__ == "__main__":
     patch_stack_dumper()
     patch_console_setup()
     patch_single_cpu()
+    patch_no_wfi()
+    patch_vendor_mtk_sd()
     # patch_watchdog_off() is deliberately not used: with no MTK clock drivers in
     # the kernel, touching the TOPRGU registers appears to reset (or fault) the
     # SoC immediately - the build that did it produced no console record at all.

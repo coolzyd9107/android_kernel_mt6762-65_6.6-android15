@@ -56,8 +56,17 @@ rm -rf out_llvm
 make O=out_llvm ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig >/dev/null
 scripts/config --file out_llvm/.config -e MMC_CQHCI
 scripts/config --file out_llvm/.config -d LOCALVERSION_AUTO
-scripts/config --file out_llvm/.config \
-    --set-str LOCALVERSION "-android15-8-g${KERNEL_SHA}-4k-c4$TAG"
+# C4_STD_RELEASE=1 keeps the official release string so the modules the CI built
+# (vermagic "...-android15-8-g<sha>-4k SMP preempt mod_unload modversions") load
+# into this kernel instead of being rejected.
+if [ "${C4_STD_RELEASE:-0}" = "1" ]; then
+    scripts/config --file out_llvm/.config \
+        --set-str LOCALVERSION "-android15-8-g${KERNEL_SHA}-4k"
+    echo "official release string (module-compatible vermagic)"
+else
+    scripts/config --file out_llvm/.config \
+        --set-str LOCALVERSION "-android15-8-g${KERNEL_SHA}-4k-c4$TAG"
+fi
 scripts/config --file out_llvm/.config -d RANDOMIZE_BASE
 # gki_defconfig has no hung-task detector, and the hang we are chasing is a
 # sleeping task (no softlockup fires), so enable it with a short timeout; the
