@@ -144,10 +144,183 @@ def patch_watchdog_kconfig() -> None:
     print("watchdog: MEDIATEK_WATCHDOG allowed on arm64")
 
 
+def patch_watchdog_off() -> None:
+    """Disable the watchdog LK armed, very early, without relying on probe.
+
+    The toprgu node lists "mediatek,mt6765-wdt", "mediatek,mt6589-wdt",
+    "mediatek,toprgu", "syscon", "simple-mfd", so the syscon driver usually
+    claims the device first and mtk_wdt never probes (no "Watchdog enabled"
+    line in the log).  Unexplained resets stop the boot before we can read the
+    console, so clear WDT_MODE_EN from an arch_initcall instead.
+    """
+    p = ROOT / "drivers/watchdog/mtk_wdt.c"
+    src = p.read_text()
+    snippet = '''
+/*
+ * C4 bring-up: LK arms the watchdog before jumping to the kernel and nothing in
+ * this kernel extends it (the toprgu device is usually claimed by syscon, so
+ * mtk_wdt never probes).  Clear WDT_MODE_EN early so the board stops resetting
+ * in the middle of the console log.
+ */
+static int __init c4_wdt_disable_early(void)
+{
+\tvoid __iomem *base = ioremap(0x10007000, 0x1000);
+\tu32 reg;
+
+\tif (!base)
+\t\treturn 0;
+\treg = readl(base + WDT_MODE);
+\tif (reg & WDT_MODE_EN) {
+\t\treg &= ~WDT_MODE_EN;
+\t\treg |= WDT_MODE_KEY;
+\t\twritel(reg, base + WDT_MODE);
+\t}
+\tiounmap(base);
+\tpr_info("C4: MTK watchdog disabled at boot (WDT_MODE was 0x%08x)\\n", reg);
+\treturn 0;
+}
+arch_initcall(c4_wdt_disable_early);
+'''
+    if "c4_wdt_disable_early" in src:
+        print("watchdog: early disable already present")
+        return
+    anchor = "module_param(nowayout, bool, 0);\n"
+    if src.count(anchor) != 1:
+        raise SystemExit(f"mtk_wdt.c anchor not found ({src.count(anchor)})")
+    p.write_text(src.replace(anchor, snippet + "\n" + anchor, 1))
+    print("watchdog: early disable initcall added")
+
+
+def patch_stack_dumper() -> None:
+    """Dump PID 1's stack from a separate kthread a couple of seconds in.
+
+    Nothing else reports: no oops, no soft lockup, no hung-task line (even with
+    a 2 s timeout), yet the async initramfs thread keeps running after init
+    stalls, so the scheduler is alive.  A plain kthread can call
+    sched_show_task(pid 1) and write the stack into the console log.
+    """
+    p = ROOT / "init/main.c"
+    src = p.read_text()
+    if "c4_stack_dump_thread" in src:
+        print("stack dumper: already present")
+        return
+
+    anchor = "#include <linux/rcupdate.h>\n"
+    if src.count(anchor) != 1:
+        raise SystemExit(f"main.c include anchor not unique ({src.count(anchor)})")
+    src = src.replace(
+        anchor,
+        anchor + "#include <linux/kthread.h>\n"
+                 "#include <linux/pid.h>\n"
+                 "#include <linux/sched/debug.h>\n",
+        1)
+
+    snippet = '''
+/*
+ * C4 bring-up: the boot stalls before userspace and no detector reports it
+ * (no oops, no lockup, no hung-task line) while other threads keep running, so
+ * dump the init task's stack from a separate kthread and let it land in the
+ * console log.
+ */
+static int c4_stack_dump_thread(void *unused)
+{
+\tstruct task_struct *p;
+
+\tssleep(2);
+\trcu_read_lock();
+\tp = find_task_by_vpid(1);
+\tif (p) {
+\t\tpr_info("C4: PID 1 stack dump follows\\n");
+\t\tsched_show_task(p);
+\t} else {
+\t\tpr_info("C4: PID 1 not found\\n");
+\t}
+\trcu_read_unlock();
+\tpr_info("C4: stack dump done\\n");
+\treturn 0;
+}
+
+static int __init c4_stack_dump_start(void)
+{
+\tkthread_run(c4_stack_dump_thread, NULL, "c4dump");
+\treturn 0;
+}
+core_initcall(c4_stack_dump_start);
+'''
+    p.write_text(src + snippet)
+    print("stack dumper: kthread added (2 s)")
+
+
+def patch_console_setup() -> None:
+    """Ignore the console=tty0 / console=ttyS0 LK adds.
+
+    C4's LK cmdline carries "console=tty0 console=ttyS0,921600n1" on top of
+    console=ttynull.  This kernel has no display driver (so no fbcon) and the
+    MTK UART is not driven by 8250_mtk here; a preferred console that binds to
+    a half-working backend can wedge the whole console path, which would explain
+    why every printk (including the hung-task and stack-dump reports) stops
+    while the machine keeps running.
+    """
+    p = ROOT / "kernel/printk/printk.c"
+    src = p.read_text()
+    if "C4: drop the LK consoles" in src:
+        print("console: already patched")
+        return
+    anchor = ("static int __init console_setup(char *str)\n"
+              "{\n"
+              "\tchar buf[sizeof(console_cmdline[0].name) + 4]; /* 4 for \"ttyS\" */\n")
+    if src.count(anchor) != 1:
+        raise SystemExit(f"console_setup anchor not unique ({src.count(anchor)})")
+    patched = anchor.replace(
+        "{\n",
+        "{\n"
+        "\t/* C4: drop the LK consoles; only ttynull/ramoops are reliable. */\n"
+        "\tif (!strncmp(str, \"ttyS\", 4) || !strncmp(str, \"tty0\", 4))\n"
+        "\t\treturn 1;\n", 1)
+    p.write_text(src.replace(anchor, patched, 1))
+    print("console: tty0/ttyS0 ignored")
+
+
+def patch_single_cpu() -> None:
+    """Optionally skip secondary CPU bringup (C4_SINGLE_CPU=1).
+
+    The freeze happens at a point that depends on how fast the boot runs, and
+    LK's cmdline pins maxcpus=8 (an early_param, so it cannot be overridden via
+    bootconfig).  Running on CPU0 only tells us whether the problem is SMP (RCU
+    grace periods, IPIs, cpu-hotplug locks) or not.
+    """
+    import os
+
+    if os.environ.get("C4_SINGLE_CPU", "0") != "1":
+        print("single cpu: skipped (set C4_SINGLE_CPU=1 to enable)")
+        return
+
+    p = ROOT / "kernel/smp.c"
+    src = p.read_text()
+    if "C4: skipping secondary CPU bringup" in src:
+        print("single cpu: already patched")
+        return
+    anchor = ("\tpr_info(\"Bringing up secondary CPUs ...\\n\");\n"
+              "\n"
+              "\tbringup_nonboot_cpus(setup_max_cpus);\n")
+    if src.count(anchor) != 1:
+        raise SystemExit(f"smp_init anchor not unique ({src.count(anchor)})")
+    new = ("\tpr_info(\"C4: skipping secondary CPU bringup (single CPU mode)\\n\");\n"
+           "\t/* bringup_nonboot_cpus(setup_max_cpus); */\n")
+    p.write_text(src.replace(anchor, new, 1))
+    print("single cpu: secondaries will stay offline")
+
+
 if __name__ == "__main__":
     patch_pmu()
     patch_kernel_init()
     patch_inet6()
     patch_igmp6()
     patch_watchdog_kconfig()
+    patch_stack_dumper()
+    patch_console_setup()
+    patch_single_cpu()
+    # patch_watchdog_off() is deliberately not used: with no MTK clock drivers in
+    # the kernel, touching the TOPRGU registers appears to reset (or fault) the
+    # SoC immediately - the build that did it produced no console record at all.
     print("all patches applied")

@@ -63,13 +63,24 @@ scripts/config --file out_llvm/.config -d RANDOMIZE_BASE
 # sleeping task (no softlockup fires), so enable it with a short timeout; the
 # report prints the blocked task's stack, which names the function.
 scripts/config --file out_llvm/.config -e DETECT_HUNG_TASK
-scripts/config --file out_llvm/.config --set-val DEFAULT_HUNG_TASK_TIMEOUT 10
+scripts/config --file out_llvm/.config --set-val DEFAULT_HUNG_TASK_TIMEOUT 2
 scripts/config --file out_llvm/.config -e DETECT_HUNG_TASK_BLOCKER
 # LK arms the hardware watchdog before jumping to the kernel; without the MTK
 # driver nothing extends or disables it and the board resets a few seconds in.
 # The driver is gated on ARCH_MEDIATEK (32-bit) in Kconfig, so patch-tree.py
 # relaxes that and we enable it here.
 scripts/config --file out_llvm/.config -e MEDIATEK_WATCHDOG
+# C4_NOIPV6=1 builds without IPv6 to test whether the early hang lives in the
+# inet6_init() chain or is systemic.
+if [ "${C4_NOIPV6:-0}" = "1" ]; then
+    scripts/config --file out_llvm/.config -d IPV6
+    echo "IPv6 disabled for this build"
+fi
+if [ -n "${C4_EXTRA_CFG:-}" ]; then
+    # shellcheck disable=SC2086
+    scripts/config --file out_llvm/.config $C4_EXTRA_CFG
+    echo "C4_EXTRA_CFG=$C4_EXTRA_CFG"
+fi
 if [ -n "$EXTRA_CFG" ]; then
     # shellcheck disable=SC2086
     scripts/config --file out_llvm/.config $EXTRA_CFG
